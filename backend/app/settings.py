@@ -12,6 +12,8 @@ environ.Env.read_env(BASE_DIR / '.env')
 DEBUG = env.bool('DEBUG', default=False)
 SECRET_KEY = env('SECRET_KEY', default='inseguro-dev')
 ALLOWED_HOSTS = env.list('ALLOWED_HOSTS', default=['*'])
+MEDIA_ROOT = BASE_DIR / "media"
+MEDIA_URL  = "/media/"
 
 INSTALLED_APPS = [
     'django.contrib.admin',

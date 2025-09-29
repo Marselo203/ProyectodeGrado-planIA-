@@ -1,6 +1,4 @@
-from django.urls import path
-from .views import ping
-
+from django.urls import path, include
 urlpatterns = [
-    path('api/ping/', ping, name='ping'),
+    path("", include("plans.urls")),
 ]
