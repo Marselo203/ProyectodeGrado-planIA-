@@ -1,10 +1,16 @@
-from rest_framework.decorators import api_view
+# plans/views.py (o users/views.py)
+from rest_framework import generics, permissions
+from django.contrib.auth import get_user_model
 from rest_framework.response import Response
-from django.db import connection
+from rest_framework.views import APIView
+from .serializers import UserSerializer # Necesitas crear este serializador
 
-@api_view(["GET"])
-def health(request):
-    with connection.cursor() as cur:
-        cur.execute("SELECT PostGIS_Full_Version();")
-        postgis_ver = cur.fetchone()[0]
-    return Response({"status": "ok", "postgis": postgis_ver})
+User = get_user_model()
+
+class UserDetailView(generics.RetrieveAPIView):
+    queryset = User.objects.all()
+    serializer_class = UserSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_object(self):
+        return self.request.user

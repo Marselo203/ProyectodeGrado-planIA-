@@ -45,7 +45,13 @@ services:
     depends_on:
       db:
         condition: service_healthy
-
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all # O un número específico, por ejemplo, 1
+              capabilities: [gpu]
   frontend:
     build: ./frontend
     container_name: frontend
