@@ -1,6 +1,26 @@
-# requirements.txt
+# backend/requirements.txt
+# Primer conjunto de librerías (prioridad)
 numpy==1.26.4
-tensorflow==2.15.0
+scipy>=1.12
+pandas>=2.2
+opencv-python>=4.8
+scikit-image>=0.23
+shapely>=2.0
+svgpathtools>=1.7
+lxml>=5.2
+xmltodict>=0.13
+ruamel.yaml>=0.18
+tqdm>=4.66
+albumentations>=1.4
+einops>=0.7
+networkx>=3.2
+matplotlib>=3.8
+torch==2.9.0
+torchvision==0.24.0
+omegaconf>=2.3
+opencv-contrib-python==4.8.1.78
+
+# Segundo conjunto (compatibles con Python 3.12, sin duplicados del primer conjunto)
 Django==5.2.6
 django-cors-headers==4.4.0
 django-environ==0.11.2
@@ -10,8 +30,7 @@ psycopg2-binary==2.9.9
 djangorestframework-gis==1.0.0
 opencv-python-headless==4.10.0.84
 pillow==10.4.0
-matplotlib==3.8.4
 pycocotools==2.0.7
 cairosvg==2.7.0
-lxml==5.3.0
 djangorestframework-simplejwt
+spacy>=3.0.0,<4.0.0

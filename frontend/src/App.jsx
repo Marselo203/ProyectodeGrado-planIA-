@@ -1,153 +1,129 @@
-// src/App.jsx
-import { useRef, useState } from "react";
-import { analyzePlan } from "./api";
-import "./styles.css";
+import React, { useState, useEffect, createContext, useContext } from 'react';
+import Login from './components/Login';
+import Dashboard from './components/Dashboard';
+import './App.css';
 
-export default function App() {
-  const [collapsed, setCollapsed] = useState(false);
-  const [preview, setPreview] = useState("");      // imagen subida (local)
-  const [resultUrl, setResultUrl] = useState("");  // overlay servido por Django
-  const [counts, setCounts] = useState({});
-  const [loading, setLoading] = useState(false);
-  const [planName, setPlanName] = useState("");
-  const inputRef = useRef(null);
+// Contexto de autenticación
+export const AuthContext = createContext();
 
-  const onPick = () => inputRef.current?.click();
+export const useAuth = () => {
+  return useContext(AuthContext);
+};
 
-  const onFileChange = (e) => {
-    const f = e.target.files?.[0];
-    if (!f) return;
-    const url = URL.createObjectURL(f);
-    setPreview(url);
-  };
+function App() {
+  const [user, setUser] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [csrfToken, setCsrfToken] = useState('');
 
-  const onAnalyze = async () => {
-    const f = inputRef.current?.files?.[0];
-    if (!f) return alert("Selecciona un plano primero");
+  // Obtener token CSRF al cargar la aplicación
+  useEffect(() => {
+    const fetchCsrfToken = async () => {
+      try {
+        const response = await fetch('http://localhost:8000/api/csrf-token/', {
+          credentials: 'include',
+        });
+        const data = await response.json();
+        setCsrfToken(data.csrfToken);
+      } catch (error) {
+        console.error('Error obteniendo CSRF token:', error);
+      }
+    };
+
+    fetchCsrfToken();
+  }, []);
+
+  // Verificar autenticación al cargar
+  useEffect(() => {
+    const checkAuthentication = async () => {
+      try {
+        const response = await fetch('http://localhost:8000/api/check-auth/', {
+          credentials: 'include',
+          headers: {
+            'X-CSRFToken': csrfToken,
+          },
+        });
+        
+        if (response.ok) {
+          const data = await response.json();
+          if (data.isAuthenticated) {
+            setUser(data.user);
+          }
+        }
+      } catch (error) {
+        console.error('Error verificando autenticación:', error);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    if (csrfToken) {
+      checkAuthentication();
+    }
+  }, [csrfToken]);
+
+  const login = async (username, password) => {
     try {
-      setLoading(true);
-      setResultUrl("");
-      const data = await analyzePlan(f, planName.trim());
-      setResultUrl(data.result_image_url);
-      setCounts(data.counts || {});
-    } catch (err) {
-      console.error(err);
-      alert("Error analizando el plano");
-    } finally {
-      setLoading(false);
+      const response = await fetch('http://localhost:8000/api/login/', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRFToken': csrfToken,
+        },
+        credentials: 'include',
+        body: JSON.stringify({ username, password }),
+      });
+
+      const data = await response.json();
+
+      if (data.success) {
+        setUser(data.user);
+        return { success: true };
+      } else {
+        return { success: false, error: data.error };
+      }
+    } catch (error) {
+      return { success: false, error: 'Error de conexión' };
     }
   };
 
+  const logout = async () => {
+    try {
+      await fetch('http://localhost:8000/api/logout/', {
+        method: 'POST',
+        headers: {
+          'X-CSRFToken': csrfToken,
+        },
+        credentials: 'include',
+      });
+    } catch (error) {
+      console.error('Error durante logout:', error);
+    } finally {
+      setUser(null);
+    }
+  };
+
+  const authValue = {
+    user,
+    login,
+    logout,
+    csrfToken,
+  };
+
+  if (loading) {
+    return (
+      <div className="loading">
+        <div>Cargando...</div>
+      </div>
+    );
+  }
+
   return (
-    <div className="app-shell">
-      {/* TOPBAR */}
-      <header className="topbar">
-        <div className="brand">
-          <img src="https://dummyimage.com/60x34/ffffff/3c7078&text=planIA" alt="logo"/>
-          <span>planIA</span>
-        </div>
-        <div className="top-actions">
-          <button className="btn">Cerrar Sesión</button>
-          <button className="btn" style={{background:"#ffffff22", color:"#fff"}}>Perfil</button>
-        </div>
-      </header>
-
-      {/* MAIN */}
-      <main className="main">
-        {/* SIDEBAR */}
-        <aside className={`sidebar ${collapsed ? "collapsed": ""}`}>
-          <div className="side-header">
-            <strong>Menú</strong>
-            <button className="hamburger" onClick={()=>setCollapsed(v=>!v)}>
-              {collapsed ? "☰" : "⮜"}
-            </button>
-          </div>
-          <div className="menu">
-            <button className="active">📁 <span>Proyectos</span></button>
-            <button>🏷️ <span>Proyecto 1</span></button>
-            <button>🏷️ <span>Proyecto 2</span></button>
-            <button>➕ <span>Nuevo proyecto</span></button>
-          </div>
-        </aside>
-
-        {/* WORK AREA */}
-        <section className="canvas-card">
-          <input
-            ref={inputRef}
-            type="file"
-            accept="image/*"
-            style={{ display: "none" }}
-            onChange={onFileChange}
-          />
-
-          <input
-            className="prompt"
-            placeholder="Detalla lo que quieres hacer…"
-          />
-
-          <div className="image-wrap">
-            {resultUrl ? (
-              <img src={resultUrl} alt="resultado" />
-            ) : preview ? (
-              <img src={preview} alt="previsualización" />
-            ) : (
-              <div style={{color:"#5c6f73"}}>Sube un plano para comenzar</div>
-            )}
-          </div>
-
-          <div className="controls">
-            <button className="btn" onClick={onPick}>Importar Plano</button>
-            <button className="btn" onClick={onAnalyze} disabled={loading}>
-              {loading ? "Analizando…" : "Analizar (ML)"}
-            </button>
-            <button className="btn" disabled>Editar</button>
-          </div>
-
-          {Object.keys(counts).length > 0 && (
-            <div style={{display:"flex", gap:16, flexWrap:"wrap", marginTop:8}}>
-              {Object.entries(counts).map(([k,v])=>(
-                <div key={k} style={{background:"#fff", padding:"8px 12px", borderRadius:10, boxShadow:"var(--shadow)"}}>
-                  <strong>{k}</strong>: {v}
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        {/* RIGHT PANEL */}
-        <aside className="right">
-          <div className="field">
-            <label>Nombre del plano</label>
-            <input type="text" placeholder="Plano A-101" value={planName} onChange={e=>setPlanName(e.target.value)} />
-          </div>
-          <div className="field">
-            <label>Metros cuadrados (m²)</label>
-            <input type="text" placeholder="100"/>
-          </div>
-          <div className="field">
-            <label>Pisos</label>
-            <input type="text" placeholder="1–10"/>
-          </div>
-          <div className="field">
-            <label>Cargar distribución</label>
-            <input type="text" placeholder="PNG / CAD"/>
-          </div>
-          <div style={{marginTop:12, display:"flex", gap:8, flexWrap:"wrap"}}>
-            <button className="btn">Generar Modelo 3D</button>
-            <button className="btn">Ver Modelos 3D</button>
-          </div>
-        </aside>
-      </main>
-
-      {/* FOOTER */}
-      <footer className="footer">
-        <div>© {new Date().getFullYear()} planIA</div>
-        <div style={{display:"flex", gap:10}}>
-          <button className="btn">Importar Plano</button>
-          <button className="btn">Generar Modelo 3D</button>
-          <button className="btn">Modelos 3D</button>
-        </div>
-      </footer>
-    </div>
+    <AuthContext.Provider value={authValue}>
+      <div className="app">
+        {user ? <Dashboard /> : <Login />}
+      </div>
+    </AuthContext.Provider>
   );
 }
+
+export default App;

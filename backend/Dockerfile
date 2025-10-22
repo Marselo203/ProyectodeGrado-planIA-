@@ -1,49 +1,62 @@
-# Usa una imagen base de NVIDIA CUDA que sea compatible con TensorFlow 2.15.0
-# y que incluya Python. nvidia/cuda:11.8.0-cudnn8-devel-ubuntu22.04
-# suele incluir más herramientas de desarrollo, incluyendo Python o al menos facilita su instalación.
-# Otra opción: una imagen de Python con CUDA, como nvcr.io/nvidia/tensorflow:23.09-tf2-py3 (ver nota abajo)
-# O simplemente instalamos Python como en la imagen slim-bullseye
-FROM nvidia/cuda:11.8.0-cudnn8-runtime-ubuntu22.04
+# Imagen específica con CUDA 12.8, cuDNN y herramientas de desarrollo
+FROM nvidia/cuda:12.8.0-cudnn-devel-ubuntu24.04
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+# Evitar preguntas interactivas durante la instalación
+ENV DEBIAN_FRONTEND=noninteractive
 
-WORKDIR /app
-ENV SEG_MODEL_DIR=/app/models/segmodel
-
-# Primero, asegúrate de que Python y pip estén instalados en la imagen base de CUDA.
-# La imagen 'runtime' podría no traer 'python' o 'pip' de forma predeterminada,
-# o podría no estar en el PATH como esperamos.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# Instalar Python y dependencias del sistema
+RUN apt-get update && apt-get install -y \
     python3 \
+    python3-full \
+    python3-venv \
     python3-pip \
-    # Agrega otras dependencias del sistema que necesites, como las que ya tenías:
-    build-essential gcc gfortran \
-    libopenblas-dev liblapack-dev libatlas-base-dev \
-    libproj-dev gdal-bin libgeos-dev libgdal-dev \
-    libomp-dev libhdf5-dev libcurl4-openssl-dev libssl-dev \
-    libgl1 libglib2.0-0 \
-    libcairo2 \
-    libpango-1.0-0 libpangocairo-1.0-0 \
-    libgdk-pixbuf-2.0-0 \
-    librsvg2-2 \
-    fonts-dejavu-core \
-    libffi-dev \
-    wget unzip \
+    git \
+    wget \
+    curl \
+    build-essential \
+    cmake \
+    pkg-config \
+    libsm6 \
+    libxext6 \
+    libxrender-dev \
+    libglib2.0-0 \
+    libgl1 \
+    libopencv-dev \
+    ocl-icd-libopencl1 \
+    opencl-headers \
+    clinfo \
     && rm -rf /var/lib/apt/lists/*
 
-# Asegúrate de usar 'python3' y 'pip3' explícitamente si es necesario,
-# o crea enlaces simbólicos si 'python' no apunta a 'python3'.
-# En Ubuntu 22.04, `python` no existe por defecto, solo `python3`.
-RUN update-alternatives --install /usr/bin/python python /usr/bin/python3 1 \
-    && update-alternatives --install /usr/bin/pip pip /usr/bin/pip3 1
+# Solo crear enlace para python (pip no es necesario)
+RUN ln -sf /usr/bin/python3 /usr/bin/python
 
-# Ahora que Python y pip están confirmados, procede con la instalación de dependencias.
+# Verificación básica de CUDA
+RUN echo "=== CUDA Verification ===" && \
+    nvcc --version && \
+    echo "CUDA tools installed successfully"
+
+# Crear directorio de trabajo
+WORKDIR /app
+
+# Crear entorno virtual usando python3 explícitamente
+RUN python3 -m venv /app/.venv
+
+# Copiar requirements.txt
 COPY requirements.txt .
-RUN python -m pip install --upgrade pip setuptools wheel
-RUN pip install --no-cache-dir -r requirements.txt
 
-COPY models/ /app/models/
-COPY . .
+# Instalar dependencias usando el pip del entorno virtual
+RUN /app/.venv/bin/pip install --upgrade pip && \
+    /app/.venv/bin/pip install --no-cache-dir -r requirements.txt
 
-EXPOSE 8000
+# Configurar entorno por defecto
+ENV VIRTUAL_ENV=/app/.venv
+ENV PATH="/app/.venv/bin:$PATH"
+ENV CUDA_HOME=/usr/local/cuda
+ENV LD_LIBRARY_PATH=/usr/local/cuda/lib64:/usr/local/cuda/extras/CUPTI/lib64:$LD_LIBRARY_PATH
+
+
+# Script de inicio
+RUN echo 'source /app/.venv/bin/activate' >> /root/.bashrc
+
+# Comando por defecto
+CMD ["/bin/bash", "-c", "source /app/.venv/bin/activate && /bin/bash"]
