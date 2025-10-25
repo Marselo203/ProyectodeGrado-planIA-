@@ -15,6 +15,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+    restart: unless-stopped
 
   pgadmin:
     image: dpage/pgadmin4:8
@@ -27,44 +28,52 @@ services:
       - db
     volumes:
       - pgadmin_data:/var/lib/pgadmin
+    restart: unless-stopped
 
   backend:
-    build: ./backend
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
     container_name: backend
-    env_file:
-      - ./backend/.env
-    command: >
+    volumes:
+      - ./backend:/app
+    working_dir: /app
+    command:
+      
+     >
       bash -c "
       python manage.py migrate &&
       python manage.py runserver 0.0.0.0:8000
       "
-    volumes:
-      - ./backend:/app
+      gunicorn --bind 0.0.0.0:8000 app.wsgi:application    
+      
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONDONTWRITEBYTECODE=1
     ports:
       - "8000:8000"
     depends_on:
       db:
         condition: service_healthy
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all # O un número específico, por ejemplo, 1
-              capabilities: [gpu]
+    # Compose moderno para GPU
+    gpus: all
+    restart: unless-stopped
+
   frontend:
-    build: ./frontend
+    build: 
+      context: ./frontend
+      dockerfile: Dockerfile
     container_name: frontend
     env_file:
       - ./frontend/.env
-    command: npm run dev -- --host --port 5173
+    # Eliminar el volumen del código, solo mantener node_modules
     volumes:
-      - ./frontend:/app
       - /app/node_modules
     ports:
       - "5173:5173"
     depends_on:
       - backend
+    restart: unless-stopped
 
 volumes:
   db_data:
