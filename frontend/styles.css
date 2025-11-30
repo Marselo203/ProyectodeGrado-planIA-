@@ -1,0 +1,139 @@
+:root{
+  --grid-size: 64px;
+  --line: rgba(0,0,0,.18);
+  --dot: rgba(0,0,0,.30);
+  --card-bg: rgba(180,180,180,.55);
+  --text: #111827;
+  --muted: #6b7280;
+  --primary: #0c6f73; /* turquesa oscuro */
+  --primary-hover: #095a5d;
+  --radius-xl: 28px;
+}
+
+html, body, #root { height: 100%; }
+body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, Inter, Arial, sans-serif; color: var(--text); }
+
+.auth-page {
+  position: relative;
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: #fff;
+}
+
+/* Fondo cuadriculado con puntos centrales */
+.grid-bg {
+  position: absolute; inset: 0; z-index: 0;
+  background-image:
+    /* líneas verticales y horizontales */
+    linear-gradient(to right, var(--line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--line) 1px, transparent 1px),
+    /* punto centrado en cada celda */
+    radial-gradient(circle at 50% 50%, var(--dot) 2px, transparent 2.5px);
+  background-size:
+    var(--grid-size) var(--grid-size),
+    var(--grid-size) var(--grid-size),
+    var(--grid-size) var(--grid-size);
+  background-position: 0 0, 0 0, 0 0;
+  opacity: .9;
+}
+
+/* Tarjeta glass */
+.login-card {
+  position: relative;
+  z-index: 1;
+  width: min(92vw, 560px);
+  border-radius: var(--radius-xl);
+  background: var(--card-bg);
+  backdrop-filter: blur(8px) saturate(140%);
+  box-shadow: 0 20px 45px rgba(0,0,0,.15);
+  padding: clamp(22px, 5vw, 36px);
+}
+
+/* Logo en esquina superior derecha */
+.login-card .logo {
+  position: absolute;
+  top: 14px;
+  right: 16px;
+  width: clamp(84px, 24%, 140px);
+  height: auto;
+  opacity: .96;
+  user-select: none;
+  pointer-events: none;
+}
+
+/* Título */
+.login-title {
+  font-weight: 800;
+  font-size: clamp(28px, 5vw, 40px);
+  margin: 8px 0 18px 0;
+  letter-spacing: .2px;
+}
+
+/* Campo subrayado */
+.field {
+  display: grid;
+  gap: 8px;
+  margin: 14px 0 6px 0;
+}
+.field label {
+  font-size: 14px;
+  color: var(--muted);
+}
+.field input {
+  border: none;
+  outline: none;
+  padding: 10px 2px 12px 2px;
+  font-size: 16px;
+  color: var(--text);
+  background: transparent;
+  border-bottom: 1.6px solid rgba(0,0,0,.35);
+  transition: border-color .2s ease;
+}
+.field input::placeholder { color: #9ca3af; }
+.field input:focus { border-bottom-color: var(--primary); }
+
+/* Enlace “¿No tienes cuenta?” */
+.helper {
+  margin: 14px 0 18px 0;
+  text-align: center;
+  color: var(--muted);
+  font-size: 14px;
+}
+.helper a {
+  color: var(--primary);
+  text-decoration: none;
+  font-weight: 600;
+}
+.helper a:hover { text-decoration: underline; }
+
+/* Botón “Siguiente” */
+.btn-primary {
+  display: inline-block;
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: white;
+  border: none;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform .04s ease, background .2s ease, box-shadow .2s ease;
+  box-shadow: 0 6px 18px rgba(12,111,115,.28);
+}
+.btn-primary:hover { background: var(--primary-hover); }
+.btn-primary:active { transform: translateY(1px); }
+
+/* Área del botón centrada */
+.actions { display: grid; place-items: center; margin-top: 8px; }
+
+/* Mensaje de error */
+.alert {
+  margin: 8px 0 0 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fee2e2;
+  border: 1px solid #fca5a5;
+  color: #991b1b;
+  font-size: 14px;
+}

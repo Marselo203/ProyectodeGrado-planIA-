@@ -1,0 +1,7 @@
+# Ignorar todos los archivos PNG
+*.png
+
+# Ignorar todos los archivos SVG
+*.svg
+*.pth
+backend/checkpoints/
