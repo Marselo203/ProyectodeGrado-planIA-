@@ -90,7 +90,8 @@
   font-size: 13px;
 }
 
-.ws-user-menu:hover .ws-user-dd {
+.ws-user-menu:hover .ws-user-dd,
+.ws-user-menu.open .ws-user-dd {
   opacity: 1;
   transform: translateY(0);
   pointer-events: auto;

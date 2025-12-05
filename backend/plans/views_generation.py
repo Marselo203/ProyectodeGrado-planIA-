@@ -2,6 +2,8 @@
 import os
 import json
 import logging
+import shutil
+import glob
 
 from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist
@@ -114,6 +116,53 @@ def _find_latest_svg(directory: str) -> str | None:
         return None
     svgs.sort(key=lambda p: os.path.getmtime(p), reverse=True)
     return svgs[0]
+
+# ========= Ruta de Unity para exportar SVGs =========
+UNITY_RESOURCES_PATH = r"C:\Users\braya\PLANIA\plania\Assets\Resources"
+
+def _copy_svg_to_unity_resources(svg_source_path: str) -> str | None:
+    """
+    Copia el SVG generado a la carpeta de Unity Assets/Resources con un nombre
+    secuencial: Plano1.svg, Plano2.svg, etc.
+    Retorna la ruta destino si tuvo éxito, None si falló.
+    """
+    try:
+        # Verificar si la ruta de Unity existe
+        if not os.path.exists(UNITY_RESOURCES_PATH):
+            logger.warning("La ruta de Unity no existe: %s", UNITY_RESOURCES_PATH)
+            return None
+        
+        # Buscar el siguiente número disponible
+        existing_plans = glob.glob(os.path.join(UNITY_RESOURCES_PATH, "Plano*.svg"))
+        next_number = 1
+        
+        if existing_plans:
+            # Extraer los números de los archivos existentes
+            numbers = []
+            for plan_path in existing_plans:
+                basename = os.path.basename(plan_path)
+                # Extraer número de "PlanoXX.svg"
+                try:
+                    num_str = basename.replace("Plano", "").replace(".svg", "")
+                    numbers.append(int(num_str))
+                except ValueError:
+                    continue
+            if numbers:
+                next_number = max(numbers) + 1
+        
+        # Crear el nombre del archivo destino
+        dest_filename = f"Plano{next_number}.svg"
+        dest_path = os.path.join(UNITY_RESOURCES_PATH, dest_filename)
+        
+        # Copiar el archivo
+        shutil.copy2(svg_source_path, dest_path)
+        logger.info("SVG copiado a Unity Resources: %s -> %s", svg_source_path, dest_path)
+        
+        return dest_path
+    except Exception as e:
+        logger.error("Error copiando SVG a Unity Resources: %s", e)
+        return None
+
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
@@ -353,6 +402,11 @@ def start_generation(request):
             },
         )
         svg_url = _media_url_from_abs(svg_abs_path)
+        
+        # Copiar el SVG a la carpeta de Unity Assets/Resources
+        unity_svg_path = _copy_svg_to_unity_resources(svg_abs_path)
+        if unity_svg_path:
+            logger.info("SVG exportado a Unity: %s", unity_svg_path)
 
         # Crear Plan (si tienes ORM), y actualizar Generation.output_plan
         if Plan:
@@ -501,6 +555,11 @@ def import_and_vectorize_plan(request):
             path=rel_svg_path,
             metadata={"source_image_asset_id": str(imported_png_asset.id), "generator": "FloorTrans_Import"}
         )
+        
+        # Copiar el SVG a la carpeta de Unity Assets/Resources
+        unity_svg_path = _copy_svg_to_unity_resources(svg_abs_path)
+        if unity_svg_path:
+            logger.info("SVG importado exportado a Unity: %s", unity_svg_path)
 
         # --- 5. Crear un objeto Plan para representar este plano importado ---
         plan_name = f"Plano importado {timezone.now().strftime('%Y-%m-%d %H:%M')}"

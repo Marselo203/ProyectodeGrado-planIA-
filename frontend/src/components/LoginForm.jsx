@@ -1,7 +1,7 @@
 //frontend/src/components/LoginForm.jsx
 import { useState } from "react"
 
-export default function LoginForm({ onSubmit, loading, logo, errorMessage }) {
+export default function LoginForm({ onSubmit, onRegisterClick, loading, logo, errorMessage }) {
   const [username, setUsername] = useState("")
   const [password, setPassword] = useState("")
 
@@ -52,7 +52,7 @@ export default function LoginForm({ onSubmit, loading, logo, errorMessage }) {
         </div>
 
         <div className="helper">
-          ¿No tienes cuenta? <a href="#">Créala aquí</a>
+          ¿No tienes cuenta? <a href="#" onClick={(e) => { e.preventDefault(); onRegisterClick(); }}>Créala aquí</a>
         </div>
 
         <div className="actions">

@@ -20,6 +20,44 @@ SALA_MINIMO = 12.0        # m²
 
 GPT_IMAGE_ALLOWED_SIZES = ("1024x1024", "1024x1536", "1536x1024")
 
+# ===================== Image Processing =====================
+
+def reducir_resolucion(imagen_path: str, salida_path: str, escala: float = 0.5, metodo_remuestreo: str = 'nearest') -> str:
+    """
+    Reduce la resolución de una imagen según los parámetros especificados.
+    
+    Args:
+        imagen_path: Ruta de la imagen original
+        salida_path: Ruta donde se guardará la imagen reducida
+        escala: Factor de escala (0.5 para reducir a la mitad)
+        metodo_remuestreo: Método de remuestreo ('nearest', 'bilinear', 'bicubic', 'lanczos')
+    
+    Returns:
+        Ruta de la imagen reducida
+    """
+    metodos = {
+        'nearest': Image.NEAREST,
+        'bilinear': Image.BILINEAR,
+        'bicubic': Image.BICUBIC,
+        'lanczos': Image.LANCZOS
+    }
+    
+    with Image.open(imagen_path) as img:
+        ancho_original, alto_original = img.size
+        nuevo_ancho = int(ancho_original * escala)
+        nuevo_alto = int(alto_original * escala)
+        
+        print(f"Reducción de imagen: {ancho_original}x{alto_original} -> {nuevo_ancho}x{nuevo_alto} (escala: {escala}, método: {metodo_remuestreo})")
+        
+        img_reducida = img.resize(
+            (nuevo_ancho, nuevo_alto),
+            resample=metodos.get(metodo_remuestreo, Image.NEAREST)
+        )
+        
+        img_reducida.save(salida_path)
+        
+    return salida_path
+
 
 # ===================== utils =====================
 
@@ -419,7 +457,13 @@ def generate_floorplan_image(
             with open(final_path, "wb") as f:
                 f.write(base64.b64decode(b64))
 
-            return os.fspath(final_path)
+            # Reducir resolución para ML (nearest, 0.5)
+            reduced_path = final_path.replace(".png", "_reduced.png")
+            reducir_resolucion(final_path, reduced_path, escala=0.5, metodo_remuestreo='nearest')
+            print(f"Imagen reducida para ML guardada en: {reduced_path}")
+
+            # Retornar la imagen reducida para ML
+            return os.fspath(reduced_path)
 
         else:
             for floor_num in range(1, pisos + 1):
@@ -453,9 +497,16 @@ def generate_floorplan_image(
                 with open(final_path, "wb") as f:
                     f.write(base64.b64decode(b64))
 
+                # Reducir resolución para ML (nearest, 0.5)
+                reduced_path = final_path.replace(".png", "_reduced.png")
+                reducir_resolucion(final_path, reduced_path, escala=0.5, metodo_remuestreo='nearest')
+                print(f"Imagen reducida para ML guardada en: {reduced_path}")
+                reduced_files.append(reduced_path)
+
                 generated_files.append(final_path)
 
-            return generated_files
+            # Retornar las imágenes reducidas para ML
+            return reduced_files
 
     except Exception as e:
         for file_path in generated_files + reduced_files:

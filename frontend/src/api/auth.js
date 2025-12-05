@@ -51,6 +51,24 @@ export async function login(username, password) {
   return data
 }
 
+export async function register(userData) {
+  const csrftoken = getCookie("csrftoken")
+  if (!csrftoken) throw new Error("No se encontró csrftoken. Llama primero a getCsrf().")
+
+  const res = await baseFetch("/api/register/", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-CSRFToken": csrftoken,
+    },
+    body: JSON.stringify(userData),
+  })
+
+  const data = await safeJson(res)
+  if (!res.ok) throw new Error(data?.detail || `Error ${res.status}`)
+  return data
+}
+
 export async function currentUser() {
   const res = await baseFetch("/api/current_user/", { method: "GET" })
   const data = await safeJson(res)
@@ -67,6 +85,21 @@ export async function logout() {
   })
   const data = await safeJson(res)
   if (!res.ok) throw new Error(data?.detail || `Status ${res.status}`)
+  return data
+}
+
+export async function changePassword(oldPassword, newPassword) {
+  const csrf = getCookie("csrftoken")
+  if (!csrf) throw new Error("No se encontró csrftoken.")
+
+  const res = await baseFetch("/api/change-password/", {
+    method: "POST",
+    headers: { "X-CSRFToken": csrf },
+    body: JSON.stringify({ old_password: oldPassword, new_password: newPassword })
+  })
+
+  const data = await safeJson(res)
+  if (!res.ok) throw new Error(data?.detail || `Error ${res.status}`)
   return data
 }
 

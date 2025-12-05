@@ -5,6 +5,8 @@ import { useNavigate } from "react-router-dom";
 import { listProjects, createProject } from "../api/projects";
 import { uploadDistributionPng } from "../api/assets";
 import { requestPlanGeneration } from "../api/generation";
+import { changePassword } from "../api/auth";
+import ProfileModal from "../components/ProfileModal";
 
 import "./workspace.css";
 
@@ -208,6 +210,8 @@ export default function Workspace({ user, onLogout, logo }) {
   const [creating, setCreating] = useState(false);
   const [createForm, setCreateForm] = useState({ name: "", client: "" });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [showProfileModal, setShowProfileModal] = useState(false);
 
   // Parámetros de generación
   const [m2, setM2] = useState("100");
@@ -333,15 +337,14 @@ export default function Workspace({ user, onLogout, logo }) {
   // === Validaciones ==========================================================
   const size = useMemo(() => parseFloat(m2), [m2]);
   const floorsInt = useMemo(() => parseInt(floors, 10), [floors]);
-  const m2Invalid = Number.isNaN(size) || size <= 0 || size > 1000;
+  const m2Invalid = Number.isNaN(size) || size < 30 || size > 250;
+  const floorsInvalid = Number.isNaN(floorsInt) || floorsInt < 1 || floorsInt > 2;
 
   const canGenerate = useMemo(() => {
     return (
       selectedProject &&
       !m2Invalid &&
-      !Number.isNaN(floorsInt) &&
-      floorsInt >= 1 &&
-      floorsInt <= 3 &&
+      !floorsInvalid &&
       distributionFile &&
       distributionFile.type === "image/png" &&
       !!entranceIndex
@@ -458,8 +461,11 @@ export default function Workspace({ user, onLogout, logo }) {
       if (file.type !== "image/png") {
         throw new Error("La distribución debe ser un archivo PNG válido.");
       }
-      if (m2Invalid || Number.isNaN(floorsInt)) {
-        throw new Error("Corrige los metros cuadrados y la cantidad de pisos.");
+      if (m2Invalid) {
+        throw new Error("El área debe estar entre 30 y 250 m².");
+      }
+      if (floorsInvalid) {
+        throw new Error("La cantidad de pisos debe ser 1 o 2.");
       }
       if (!entranceIndex) {
         throw new Error("Selecciona el punto de entrada principal (1–12).");
@@ -739,11 +745,22 @@ export default function Workspace({ user, onLogout, logo }) {
           >
             {sidebarCollapsed ? "Mostrar proyectos" : "Ocultar proyectos"}
           </button>
-          <div className="ws-user-menu">
-            <button className="ws-user-btn">{user.username}</button>
+          <div className={`ws-user-menu ${userMenuOpen ? "open" : ""}`}>
+            <button
+              className="ws-user-btn"
+              onClick={() => setUserMenuOpen(!userMenuOpen)}
+              onBlur={() => setTimeout(() => setUserMenuOpen(false), 200)}
+            >
+              {user.username}
+            </button>
             <div className="ws-user-dd">
               <div className="ws-user-item">{user.email || "sin email"}</div>
-              <button className="ws-user-item">Perfil</button>
+              <button
+                className="ws-user-item"
+                onClick={() => { setShowProfileModal(true); setUserMenuOpen(false); }}
+              >
+                Perfil
+              </button>
               <button className="ws-user-item danger" onClick={onLogout}>
                 Cerrar sesión
               </button>
@@ -751,6 +768,14 @@ export default function Workspace({ user, onLogout, logo }) {
           </div>
         </div>
       </header>
+
+      {showProfileModal && (
+        <ProfileModal
+          user={user}
+          onClose={() => setShowProfileModal(false)}
+          onChangePassword={changePassword}
+        />
+      )}
 
       {/* Body */}
       <div
@@ -844,13 +869,13 @@ export default function Workspace({ user, onLogout, logo }) {
           <h3>Parámetros de generación</h3>
 
           <label className="ws-lab">
-            Metros cuadrados (m²) <small>(máx. 1000)</small>
+            Metros cuadrados (m²) <small>(máx. 250)</small>
           </label>
           <input
             className={`ws-input ${m2Invalid ? "invalid" : ""}`}
             type="number"
-            min="10"
-            max="1000"
+            min="50"
+            max="250"
             step="1"
             value={m2}
             onChange={(e) => setM2(e.target.value)}
@@ -868,7 +893,7 @@ export default function Workspace({ user, onLogout, logo }) {
           >
             <option value="1">1 piso</option>
             <option value="2">2 pisos</option>
-            <option value="3">3 pisos</option>
+
           </select>
 
           <label className="ws-lab">Instrucciones extra</label>

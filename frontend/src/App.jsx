@@ -1,8 +1,9 @@
 //frontend/src/App.jsx
 import { useEffect, useState } from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
-import { getCsrf, login, currentUser, logout } from "./api/auth";
+import { getCsrf, login, currentUser, logout, register } from "./api/auth";
 import LoginForm from "./components/LoginForm";
+import RegisterForm from "./components/RegisterForm";
 import Workspace from "./pages/Workspace";
 import EditorPage from "./pages/EditorPage";   // <-- NUEVO
 import logo from "./assets/logo.png";
@@ -11,6 +12,7 @@ export default function App() {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [isRegistering, setIsRegistering] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -18,7 +20,7 @@ export default function App() {
         await getCsrf();
         const me = await currentUser();
         setUser(me);
-      } catch {}
+      } catch { }
     })();
   }, []);
 
@@ -36,8 +38,18 @@ export default function App() {
     finally { setLoading(false); }
   }
 
+  async function handleRegister(userData) {
+    setError(null); setLoading(true);
+    try { await getCsrf(); const me = await register(userData); setUser(me); }
+    catch (e) { setError(e.message || "Error al registrarse"); }
+    finally { setLoading(false); }
+  }
+
   if (!user) {
-    return <LoginForm onSubmit={handleLogin} loading={loading} logo={logo} errorMessage={error} />;
+    if (isRegistering) {
+      return <RegisterForm onSubmit={handleRegister} onLoginClick={() => setIsRegistering(false)} loading={loading} logo={logo} errorMessage={error} />;
+    }
+    return <LoginForm onSubmit={handleLogin} onRegisterClick={() => setIsRegistering(true)} loading={loading} logo={logo} errorMessage={error} />;
   }
 
   return (
