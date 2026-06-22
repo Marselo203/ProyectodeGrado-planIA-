@@ -61,14 +61,17 @@ services:
     restart: unless-stopped
 
   frontend:
-    build: 
+    build:
       context: ./frontend
       dockerfile: Dockerfile
     container_name: frontend
     env_file:
       - ./frontend/.env
-    # Eliminar el volumen del código, solo mantener node_modules
-  
+    volumes:
+      - ./frontend/src:/app/src        # HMR en vivo — cambios en src se reflejan sin rebuild
+      - ./frontend/public:/app/public
+      - ./frontend/index.html:/app/index.html
+      - ./frontend/vite.config.js:/app/vite.config.js
     ports:
       - "5173:5173"
     depends_on:

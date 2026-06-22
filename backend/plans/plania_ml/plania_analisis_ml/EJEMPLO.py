@@ -26,7 +26,7 @@ from plans.plania_ml.plania_analisis_ml.floortrans.post_prosessing import (
 )
 from plans.plania_ml.plania_analisis_ml.floortrans.plotting import polygons_to_image
 
-from scipy.ndimage import label as cc_label
+from scipy.ndimage import label as cc_label, binary_opening, binary_closing, binary_fill_holes
 
 try:
     from plania_analisis_ml.exports.svg_mapping import CLASS_ID_2_SVG
@@ -240,34 +240,63 @@ class FloorplanPostprocessor:
     # ---------------------------------------------------------
     # Inferencia
     # ---------------------------------------------------------
-    def predict(self, image: torch.Tensor) -> torch.Tensor:
+    def predict(self, image: torch.Tensor, multi_scale: bool = True) -> torch.Tensor:
         """
         image: tensor [1,3,H,W] en self.device
         Retorna: prediction [1,C,H,W]
+
+        Estrategia Multi-Scale TTA:
+          - 3 escalas x 4 rotaciones x 2 (flip) = 24 predicciones promediadas
+          - Produce segmentaciones más estables y bordes más limpios.
         """
         with torch.no_grad():
             height, width = image.shape[2], image.shape[3]
-            # rotaciones para TTA
             rotations = [(0, 0), (1, -1), (2, 2), (-1, 1)]
-            pred_count = len(rotations)
-            prediction = torch.zeros(
-                [pred_count, self.n_classes, height, width],
-                device=self.device,
-            )
-            for i, r in enumerate(rotations):
-                forward, back = r
-                rot_image = self.rot(image, "tensor", forward)
-                pred = self.model(rot_image)
-                pred = self.rot(pred, "tensor", back)
-                pred = self.rot(pred, "points", back)
-                pred = F.interpolate(
-                    pred,
-                    size=(height, width),
-                    mode="bilinear",
-                    align_corners=True,
-                )
-                prediction[i] = pred[0]
-            prediction = torch.mean(prediction, 0, True)
+
+            # Multi-scale: el modelo fue entrenado a 256x256
+            # Probar con escalas cercanas al tamano de entrenamiento
+            scales = [0.75, 1.0, 1.25] if multi_scale else [1.0]
+
+            all_preds: list = []
+
+            for scale in scales:
+                sH = max(64, int(height * scale))
+                sW = max(64, int(width  * scale))
+
+                if scale != 1.0:
+                    scaled_img = F.interpolate(
+                        image, size=(sH, sW),
+                        mode="bilinear", align_corners=True
+                    )
+                else:
+                    scaled_img = image
+
+                for forward, back in rotations:
+                    # -- Prediccion normal --
+                    rot_img = self.rot(scaled_img, "tensor", forward)
+                    pred = self.model(rot_img)
+                    pred = self.rot(pred, "tensor", back)
+                    pred = self.rot(pred, "points", back)
+                    pred = F.interpolate(
+                        pred, size=(height, width),
+                        mode="bilinear", align_corners=True
+                    )
+                    all_preds.append(pred[0])
+
+                    # -- Flip horizontal (espejo) --
+                    flipped = torch.flip(rot_img, dims=[3])
+                    pred_f = self.model(flipped)
+                    pred_f = torch.flip(pred_f, dims=[3])
+                    pred_f = self.rot(pred_f, "tensor", back)
+                    pred_f = self.rot(pred_f, "points", back)
+                    pred_f = F.interpolate(
+                        pred_f, size=(height, width),
+                        mode="bilinear", align_corners=True
+                    )
+                    all_preds.append(pred_f[0])
+
+            # Promediar todas las predicciones (igualpeso)
+            prediction = torch.stack(all_preds).mean(dim=0, keepdim=True)
             return prediction
 
     # ---------------------------------------------------------
@@ -297,16 +326,46 @@ class FloorplanPostprocessor:
                 polygons, types, room_polygons, room_types, H, W
             )
 
-            # 4) Limpieza por tamaño relativo
+            # 3b) Filtrar píxeles con confianza baja (Strategy C)
+            # rooms es un tensor [C, H, W] de logits -> softmax -> max prob
+            try:
+                room_logits = prediction[0, self.split[0]:self.split[0]+self.split[1]]  # [12, H, W]
+                room_logits_rs = F.interpolate(
+                    room_logits.unsqueeze(0), size=(H, W),
+                    mode="bilinear", align_corners=True
+                )[0]  # [12, H, W]
+                room_probs = torch.softmax(room_logits_rs, dim=0)  # [12, H, W]
+                max_conf, _ = room_probs.max(dim=0)                # [H, W]
+                low_conf = (max_conf < 0.40).cpu().numpy()         # umbral 40%
+                pol_room_seg[low_conf] = 0  # píxeles ambiguos -> fondo
+            except Exception as _e_conf:
+                pass  # fallback silencioso si la forma no coincide
+
+            # 4) Limpieza morfológica por clase de room
+            struct5 = np.ones((5, 5), dtype=bool)
+            for cls_id in range(1, 12):  # 0 = fondo, se ignora
+                mask = (pol_room_seg == cls_id)
+                if not mask.any():
+                    continue
+                # Opening elimina regiones pequeñas aisladas
+                mask = binary_opening(mask, structure=struct5, iterations=1)
+                # Closing llena huecos internos pequeños
+                mask = binary_closing(mask, structure=struct5, iterations=1)
+                # Rellenar agujeros internos residuales
+                mask = binary_fill_holes(mask)
+                pol_room_seg[pol_room_seg == cls_id] = 0
+                pol_room_seg[mask] = cls_id
+
+            # 5) Limpieza por tamaño relativo de componentes conectados
             total_px = H * W
-            area_thr = max(64, int(total_px * 0.0005))  # 0.05% de la imagen
+            area_thr = max(200, int(total_px * 0.002))   # 0.2% (antes era 0.05%)
             for seg in (pol_room_seg, pol_icon_seg):
                 cc, n = cc_label(seg > 0)
                 for k in range(1, n + 1):
                     if (cc == k).sum() < area_thr:
                         seg[cc == k] = 0
 
-            # 5) Si la cobertura de rooms es muy baja, reintentar con umbrales menores
+            # 6) Si la cobertura de rooms es muy baja, reintentar con umbrales menores
             covered = (pol_room_seg > 0).sum() / float(total_px)
             if covered < min_fraction:
                 for th_try in (0.15, 0.12, 0.10):

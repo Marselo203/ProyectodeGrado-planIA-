@@ -12,9 +12,13 @@ environ.Env.read_env(BASE_DIR / '.env')
 
 DEBUG = env.bool('DEBUG', default=False)
 SECRET_KEY = env('SECRET_KEY', default='inseguro-dev')
-ALLOWED_HOSTS = env.list('ALLOWED_HOSTS', default=['*'])
+ALLOWED_HOSTS = ['*']
 MEDIA_ROOT = BASE_DIR / "media"
 MEDIA_URL  = "/media/"
+
+# Envia correos a la consola (útil para recuperar contraseña en dev sin SMTP)
+EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
+DEFAULT_FROM_EMAIL = 'no-reply@plania-app.com'
 
 INSTALLED_APPS = [
     # Django

@@ -66,6 +66,7 @@ class ProjectListCreateView(APIView):
                 "id": str(p.id),
                 "name": p.name,
                 "client": p.client,
+                "floors": p.floors,
                 "created_by": str(p.created_by) if p.created_by else None,
                 "created_at": p.created_at,
             }
@@ -78,13 +79,22 @@ class ProjectListCreateView(APIView):
         client = (request.data.get("client") or "").strip() or None
         if not name:
             return Response({"detail": "name requerido"}, status=400)
-        p = Projects(name=name, client=client, created_by=_owner_uuid_for(request.user))
+
+        # Nº de pisos del proyecto, acotado a 1-3.
+        try:
+            floors = int(request.data.get("floors") or 1)
+        except (TypeError, ValueError):
+            floors = 1
+        floors = max(1, min(3, floors))
+
+        p = Projects(name=name, client=client, floors=floors, created_by=_owner_uuid_for(request.user))
         p.save()
         return Response(
             {
                 "id": str(p.id),
                 "name": p.name,
                 "client": p.client,
+                "floors": p.floors,
                 "created_by": str(p.created_by),
             },
             status=201,
@@ -138,6 +148,77 @@ class AssetUploadView(APIView):
                 "path": settings.MEDIA_URL + rel_path,
                 "width_px": width,
                 "height_px": height,
+            },
+            status=201,
+        )
+
+
+# ----- /api/assets/svg/ (guardar SVG editado) -----
+class SvgSaveView(APIView):
+    """
+    POST /api/assets/svg/
+    body JSON: { "project_id": "<uuid>", "svg": "<contenido svg>", "asset_id": "<uuid opcional>" }
+
+    Si se envía asset_id (el SVG que se está editando) se SOBREESCRIBE ese
+    archivo en disco, manteniendo el mismo asset/plan/URL. Si no, se crea un
+    nuevo asset SVG en el proyecto.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+    parser_classes = [parsers.JSONParser, parsers.FormParser, parsers.MultiPartParser]
+
+    def post(self, request):
+        project_id = request.data.get("project_id")
+        svg = request.data.get("svg")
+        asset_id = request.data.get("asset_id")
+
+        if not project_id or not svg:
+            return Response({"detail": "project_id y svg son requeridos"}, status=400)
+        if "<svg" not in svg:
+            return Response({"detail": "Contenido SVG inválido"}, status=400)
+
+        # Guardar SOBRE el asset existente que se está editando.
+        if asset_id:
+            try:
+                asset = Assets.objects.get(id=asset_id, kind="svg")
+            except Assets.DoesNotExist:
+                asset = None
+            if asset is not None:
+                abs_path = os.path.join(settings.MEDIA_ROOT, asset.path)
+                os.makedirs(os.path.dirname(abs_path), exist_ok=True)
+                with open(abs_path, "w", encoding="utf-8") as f:
+                    f.write(svg)
+                return Response(
+                    {
+                        "id": str(asset.id),
+                        "project_id": str(asset.project_id),
+                        "kind": "svg",
+                        "path": settings.MEDIA_URL + asset.path,
+                        "updated": True,
+                    },
+                    status=200,
+                )
+
+        # Crear un nuevo asset SVG (plano dibujado desde cero o asset no hallado).
+        rel_dir = os.path.join("assets", str(project_id))
+        os.makedirs(os.path.join(settings.MEDIA_ROOT, rel_dir), exist_ok=True)
+        filename = f"{uuid.uuid4().hex}.svg"
+        rel_path = os.path.join(rel_dir, filename)
+        _save_bytes(rel_path, svg.encode("utf-8"))
+
+        asset = Assets(
+            project_id=project_id,
+            kind="svg",
+            path=rel_path,
+            metadata={"source": "editor"},
+        )
+        asset.save()
+        return Response(
+            {
+                "id": str(asset.id),
+                "project_id": str(project_id),
+                "kind": "svg",
+                "path": settings.MEDIA_URL + rel_path,
+                "updated": False,
             },
             status=201,
         )

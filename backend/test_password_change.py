@@ -1,12 +1,12 @@
 import os
 import django
-from django.test import Client
-from django.contrib.auth.models import User
 
 # Setup Django environment
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'app.settings')
 django.setup()
 
+from django.test import Client
+from django.contrib.auth.models import User
 from django.conf import settings
 if 'testserver' not in settings.ALLOWED_HOSTS:
     settings.ALLOWED_HOSTS.append('testserver')
@@ -16,8 +16,8 @@ def test_password_change():
     
     # Create a user
     username = 'pwd_test_user'
-    old_password = 'old_password123'
-    new_password = 'new_password456'
+    old_password = 'OldPass123!'
+    new_password = 'NewPass456!'
     
     if not User.objects.filter(username=username).exists():
         User.objects.create_user(username=username, password=old_password)

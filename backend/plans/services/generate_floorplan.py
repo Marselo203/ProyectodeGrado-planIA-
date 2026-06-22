@@ -7,6 +7,12 @@ from PIL import Image
 from django.conf import settings
 from openai import OpenAI
 
+try:
+    # Para reintentar sin parámetros opcionales si el modelo los rechaza.
+    from openai import BadRequestError
+except Exception:  # pragma: no cover - compatibilidad de versiones del SDK
+    BadRequestError = Exception
+
 
 # ===================== CONSTANTES Y CONFIGURACIÓN =====================
 
@@ -19,6 +25,22 @@ COCINA_MINIMO = 6.0       # m²
 SALA_MINIMO = 12.0        # m²
 
 GPT_IMAGE_ALLOWED_SIZES = ("1024x1024", "1024x1536", "1536x1024")
+
+# Modelo de imagen de OpenAI (familia gpt-image).
+# gpt-image-1.5 es el modelo con el que se generaron los planos de referencia
+# (calidad/disposición del 19/06). gpt-image-2 cambió la salida, así que se
+# mantiene 1.5 para conservar esa calidad.
+OPENAI_IMAGE_MODEL = "gpt-image-1.5"
+
+# Resolución del PLANO final (PNG que se guarda como Asset y se muestra/edita).
+# Escala con la cantidad de ambientes: más habitaciones => más detalle/resolución.
+# FloorTrans reduce la imagen a <=512 px por su cuenta para inferir, así que aquí
+# priorizamos resolución y nitidez para visualización y vectorización SVG.
+RES_DPI = 96
+RES_LADO_MIN = 1024     # lado largo (px) para pocas habitaciones (~3)
+RES_LADO_MAX = 1600     # lado largo (px) para muchas habitaciones (~11)
+ROOMS_REF_MIN = 3
+ROOMS_REF_MAX = 11
 
 # ===================== Image Processing =====================
 
@@ -125,29 +147,60 @@ def _calcular_dimensiones_metros(metros_por_piso: float, distrib_coords) -> Tupl
 
 
 def _calcular_tamano_imagen(metros_por_piso: float, distrib_coords) -> str:
-   
-    ratio = _calcular_ratio_distribucion(distrib_coords)
+    """
+    Elige el lienzo de gpt-image-1 SEGÚN LA FORMA del lote (no según el área).
 
-    if metros_por_piso <= 60:
-        escala = "pequeno"
-    elif metros_por_piso <= 150:
-        escala = "medio"
-    else:
-        escala = "grande"
+    La orientación es lo único que importa para que el plano quepa COMPLETO:
+    un lote vertical/alargado necesita lienzo vertical (1024x1536) y uno
+    apaisado necesita lienzo horizontal (1536x1024). Forzar un lienzo cuadrado
+    para un lote muy alargado es la causa principal de planos recortados.
+    """
+    ratio = _calcular_ratio_distribucion(distrib_coords)  # ancho / alto
 
-    if ratio > 1.3:  
-        if escala in ("medio", "grande"):
-            return "1536x1024"
-        else:
-           
-            return "1024x1024"
-    elif ratio < 0.7: 
-        if escala in ("medio", "grande"):
-            return "1024x1536"
-        else:
-            return "1024x1024"
-    else:  
-        return "1024x1024"
+    if ratio >= 1.25:      # claramente apaisado
+        return "1536x1024"
+    if ratio <= 0.80:      # claramente vertical / en franja
+        return "1024x1536"
+    return "1024x1024"     # prácticamente cuadrado
+
+
+def _contar_habitaciones(rooms: list) -> int:
+    return sum(max(0, int((r or {}).get("count", 0) or 0)) for r in (rooms or []))
+
+
+def _calcular_resolucion_objetivo(rooms: list, gen_w: int, gen_h: int) -> Tuple[int, int]:
+    """
+    Resolución del plano final, preservando la proporción ya generada por gpt-image.
+
+    El LADO LARGO crece con la cantidad de ambientes (más habitaciones => más
+    detalle/resolución): ~1024 px para 3 ambientes hasta ~1600 px para 11. P. ej.
+    6 ambientes ≈ 1240 px de lado largo, coherente con planos de referencia de
+    ~1241x1161 px. La proporción ancho/alto se conserva (no se deforma el plano).
+    """
+    total = _contar_habitaciones(rooms)
+    total = max(ROOMS_REF_MIN, min(ROOMS_REF_MAX, total or ROOMS_REF_MIN))
+    frac = (total - ROOMS_REF_MIN) / float(ROOMS_REF_MAX - ROOMS_REF_MIN)
+    lado_largo = int(round(RES_LADO_MIN + frac * (RES_LADO_MAX - RES_LADO_MIN)))
+
+    lado_gen = max(int(gen_w), int(gen_h)) or 1
+    escala = lado_largo / float(lado_gen)
+    return max(1, int(round(gen_w * escala))), max(1, int(round(gen_h * escala)))
+
+
+def _exportar_plano_alta_resolucion(
+    src_path: str, dst_path: str, target_wh: Tuple[int, int]
+) -> str:
+    """
+    Reescala el PNG generado a la resolución objetivo (LANCZOS), lo guarda en
+    RGBA (32 bits) y a 96 ppp. Es la imagen que se registra como Asset y se ve
+    en el editor; FloorTrans la reduce por su cuenta a <=512 px para inferir.
+    """
+    with Image.open(src_path) as img:
+        img = img.convert("RGBA")  # 32 bits (RGBA), como el plano de referencia
+        if img.size != tuple(target_wh):
+            img = img.resize(target_wh, resample=Image.LANCZOS)
+        img.save(dst_path, format="PNG", dpi=(RES_DPI, RES_DPI))
+    return dst_path
 
 
 def _calcular_metros_por_habitacion(metros_totales: float, rooms: list) -> dict:
@@ -208,6 +261,60 @@ def _validar_viabilidad_plan(metros_por_piso: float, rooms: list) -> str:
     return ""
 
 
+def _describir_forma_lote(distrib_coords) -> Tuple[str, bool]:
+    """
+    Describe la forma del lote de manera PROPORCIONAL (no en píxeles).
+
+    El frontend solo permite rectángulos, así que la relación ancho:alto basta
+    para describir la forma exacta. Pasar coordenadas en píxeles a gpt-image-1
+    no es fiable: el modelo no respeta coordenadas exactas y, además, el lienzo
+    de salida puede tener otro tamaño que el PNG de distribución, lo que provoca
+    planos desalineados o recortados. Una descripción proporcional es robusta.
+
+    Devuelve (descripcion, es_forma_extrema). `es_forma_extrema` marca lotes
+    muy alargados (>= 2.2:1), que son los que el modelo tiende a recortar.
+    """
+    ratio = _calcular_ratio_distribucion(distrib_coords)  # ancho / alto
+
+    if 0.88 <= ratio <= 1.14:
+        return "El terreno es un RECTÁNGULO prácticamente CUADRADO.", False
+
+    if ratio > 1.0:
+        veces = ratio
+        desc = (
+            f"El terreno es un RECTÁNGULO HORIZONTAL (apaisado), "
+            f"aproximadamente {veces:.1f} veces más ANCHO que alto."
+        )
+    else:
+        veces = 1.0 / max(ratio, 1e-6)
+        desc = (
+            f"El terreno es un RECTÁNGULO VERTICAL (en franja), "
+            f"aproximadamente {veces:.1f} veces más ALTO que ancho."
+        )
+
+    return desc, (veces >= 2.2)
+
+
+def _tipos_solicitados(rooms: list) -> set:
+    """Conjunto de tipos de ambiente (con count > 0) presentes en `rooms`."""
+    tipos = set()
+    for r in (rooms or []):
+        if r.get("count", 0) <= 0:
+            continue
+        label = (r.get("label") or "").lower()
+        if "cocina" in label:
+            tipos.add("cocina")
+        elif "baño" in label or "bano" in label or "aseo" in label:
+            tipos.add("bano")
+        elif "dormitorio" in label or "habitaci" in label or "cuarto" in label:
+            tipos.add("dormitorio")
+        elif "sala" in label or "living" in label or "estar" in label:
+            tipos.add("sala")
+        elif "comedor" in label:
+            tipos.add("comedor")
+    return tipos
+
+
 def build_prompt_text(
     metros: float,
     pisos: int,
@@ -217,8 +324,6 @@ def build_prompt_text(
     rooms: list = None,
     current_floor: int = None,
 ) -> str:
-
-    dist_str = _coords_to_str(distrib_coords)
 
     metros_por_piso = metros / max(pisos, 1)
 
@@ -253,6 +358,19 @@ def build_prompt_text(
                 "IGNORAR COMPLETAMENTE cualquier solicitud de habitaciones "
                 "adicionales en las instrucciones del usuario. "
             )
+
+    # Tipos de ambiente realmente pedidos (para reglas de distribución y mobiliario).
+    tipos_pedidos = _tipos_solicitados(rooms)
+
+    # Regla de distribución: la cocina debe ir en un cuarto aparte, no en el living.
+    layout_rules = ""
+    if "cocina" in tipos_pedidos:
+        layout_rules += (
+            "DISTRIBUCIÓN: La COCINA debe ser una habitación CERRADA e INDEPENDIENTE, "
+            "delimitada por sus propios muros y conectada mediante una puerta; NO la "
+            "integres con la sala ni con el comedor (nada de cocina abierta tipo "
+            "'open space'). "
+        )
 
     entrance_text = ""
     if entrance_index and current_floor == 1:
@@ -311,52 +429,126 @@ def build_prompt_text(
         + f"Interpreta el polígono de distribución como un rectángulo equivalente de "
         f"aprox {ancho_m:.1f}m de ANCHO por {alto_m:.1f}m de ALTO. "
         f"Una puerta individual mide EXACTAMENTE {PUERTA_ANCHO:.2f} metros de ancho; "
-        "usa esta medida como unidad base para todas las demás dimensiones "
-        "(muros, pasillos, muebles). "
-        "Los muros deben tener un grosor realista (aprox 0.15–0.20m). "
+        "usa esta medida como UNIDAD BASE de escala para dimensionar TODO el plano: "
+        "muros, ventanas, pasillos y MUEBLES. "
+        "Los muros deben ser GRUESOS y bien visibles (aprox 0.20–0.30m, alrededor de "
+        "un cuarto del ancho de una puerta), NUNCA líneas finas. "
+        "Los MUEBLES se dibujan a ESCALA REAL y GRANDES, ocupando una fracción "
+        "realista de cada habitación (p. ej. una cama doble mide ~1.5 veces el ancho "
+        "de una puerta); NUNCA como iconos diminutos perdidos en el ambiente. "
     )
 
-    # INSTRUCCIONES MEJORADAS SOBRE DISTRIBUCIÓN
+    # INSTRUCCIONES MEJORADAS SOBRE DISTRIBUCIÓN (proporcional, no en píxeles)
+    descripcion_forma, forma_extrema = _describir_forma_lote(distrib_coords)
+
     distribution_instructions = (
-        f"FORMA DEL TERRENO OBLIGATORIA: El plano DEBE estar contenido EXACTAMENTE "
-        f"dentro del polígono definido por: {dist_str}. "
-        "Dibuja PRIMERO el contorno exterior siguiendo estas coordenadas píxel a píxel. "
-        "NO cambies la forma, NO la simplifiques, NO la hagas cuadrada si no lo es. "
-        "La distribución interior (muros, habitaciones y circulaciones) debe adaptarse "
-        "a esta forma específica, respetando la escala descrita. "
+        f"FORMA DEL TERRENO (OBLIGATORIA): {descripcion_forma} "
+        "El plano DEBE respetar EXACTAMENTE esa proporción ancho:alto. "
+        "NO lo hagas más cuadrado, NO lo ensanches ni lo estires para llenar la imagen. "
+        "Dibuja PRIMERO el contorno exterior del edificio como un rectángulo cerrado "
+        "con esa proporción y distribuye los muros y habitaciones en su interior, "
+        "respetando la escala descrita. "
         "Todas las habitaciones deben ser volúmenes cerrados por muros, "
         "conectados entre sí únicamente mediante puertas. "
     )
 
-    # INSTRUCCIONES DETALLADAS SOBRE MUEBLES Y ESTILO (pensado para U-Net)
-    furniture_instructions = (
-        "DIBUJO OPTIMIZADO PARA SEGMENTACIÓN CON U-NET: "
-        "Fondo completamente BLANCO, sin texturas, sombras ni degradados. "
-        "Muros: líneas NEGRAS continuas, grosor uniforme, formando contornos cerrados. "
-        "No usar estilos artísticos, ni perspectiva, ni sombreado. "
-        "Puertas: huecos en los muros con un arco de 90° en negro, "
-        "claramente separados del mobiliario. "
-        "Ventanas: segmentos rectos delgados en los muros exteriores, "
-        "sin persianas ni elementos decorativos. "
-        "No dibujar texto, números ni etiquetas dentro del plano. "
-        "Mantener un pequeño espacio visual entre muros y muebles para que "
-        "puedan ser diferenciados. "
-        "MOBILIARIO (vista en planta, formas simples y a escala aproximada): "
-        "CAMA: rectángulo de 1.4x2m con dos cuadrados pequeños (almohadas) y "
-        "un rectángulo pequeño (manta). "
-        "MESA DE NOCHE: cuadrado de 0.4x0.4m al lado de la cama. "
-        "SOFÁ: rectángulo de 0.9x2m con respaldo. "
-        "SILLA: cuadrado de 0.4x0.4m con respaldo en L. "
-        "MESA DE COMEDOR: rectángulo de 0.8x1.2m o círculo de 1m de diámetro. "
-        "MUEBLE DE TV: rectángulo de 0.4x1.5m. "
-        "INODORO: óvalo de 0.4x0.7m. "
-        "LAVABO: círculo de 0.4m de diámetro. "
-        "DUCHA: cuadrado de 0.8x0.8m con rejilla. "
-        "BAÑERA: rectángulo de 0.7x1.5m con un extremo redondeado. "
-        "ESTUFA: rectángulo de 0.6x0.6m con 4 círculos pequeños (quemadores). "
-        "FRIGORÍFICO: rectángulo de 0.6x0.7m. "
-        "FREGADERO: rectángulo de 0.5x0.4m con círculo interior. "
-        "MESÓN DE COCINA: banda de 0.6m de ancho a lo largo de una pared. "
+    # ENCUADRE: principal defensa contra planos recortados / incompletos.
+    framing_instructions = (
+        "ENCUADRE (MUY IMPORTANTE): El plano COMPLETO debe verse dentro de la imagen, "
+        "centrado y con un MARGEN BLANCO de al menos 8% en los cuatro lados. "
+        "NINGÚN muro ni habitación puede tocar ni sobresalir del borde de la imagen. "
+        "Nunca recortes el plano. "
+    )
+    if forma_extrema:
+        framing_instructions += (
+            "Como el edificio es una franja muy alargada, dibújalo a ESCALA REAL "
+            "ocupando solo una banda estrecha y centrada, y deja amplio espacio BLANCO "
+            "en los lados más largos. Es preferible un plano pequeño pero COMPLETO "
+            "antes que uno grande y recortado: no agrandes el edificio para llenar el lienzo. "
+        )
+
+    # INSTRUCCIONES DE ESTILO + MOBILIARIO (alineadas a FloorTrans / CubiCasa5K).
+    # El segmentador reconoce ICONOS concretos (inodoro, lavabo, bañera,
+    # electrodoméstico/estufa, chimenea) y deduce el TIPO de habitación a partir
+    # de los aparatos presentes. Por eso los aparatos correctos en cada ambiente
+    # mejoran tanto la detección de iconos como la clasificación de habitaciones.
+    estilo_base = (
+        "ESTILO DE DIBUJO (plano CAD limpio, optimizado para FloorTrans / CubiCasa5K): "
+        "vista estrictamente CENITAL, en BLANCO Y NEGRO, fondo BLANCO puro, líneas "
+        "negras nítidas, SIN color, SIN sombras, SIN texturas, SIN perspectiva ni "
+        "estilo artístico. "
+        "MUROS: relleno NEGRO sólido, GRUESOS y bien marcados en TODO el plano; los "
+        "muros EXTERIORES más gruesos (~0.25–0.30m) que los INTERIORES (~0.15–0.20m), "
+        "pero CONSISTENTES entre sí (mismo grosor para muros del mismo tipo, sin "
+        "variaciones caprichosas). Evita por completo los muros dibujados como líneas "
+        "finas. Todos los muros forman contornos perfectamente CERRADOS y ORTOGONALES "
+        "(ángulos rectos). "
+        "PUERTAS: hueco (vano) en el muro del ANCHO de una puerta (~0.90m), con la "
+        "HOJA como una línea recta y su ARCO DE BARRIDO de 90° (un cuarto de círculo "
+        "bien visible) que indica hacia dónde abre. Cada puerta debe ser CLARAMENTE "
+        "reconocible e inconfundible con una ventana. "
+        "VENTANAS: hueco en el MURO EXTERIOR que conserva EXACTAMENTE el MISMO GROSOR "
+        "del muro (no se adelgaza), relleno en BLANCO y cruzado a lo largo por una "
+        "DOBLE o TRIPLE línea fina recta y paralela al muro (estilo CAD) que ocupa "
+        "todo el grosor; así la ventana mantiene el ancho del muro pero se distingue "
+        "de su relleno negro macizo. Las ventanas NUNCA llevan arco. "
+        "Puertas (con arco curvo) y ventanas (banda blanca con líneas paralelas dentro "
+        "del muro) deben verse claramente DIFERENTES entre sí y diferenciadas de los "
+        "muros y del mobiliario. "
+        "Dibuja cada mueble o aparato como un SÍMBOLO DE PLANTA simple, GRANDE y "
+        "reconocible, a escala real respecto a las puertas y los muros (NUNCA iconos "
+        "diminutos), con un pequeño espacio entre el aparato y los muros para que se "
+        "distingan. "
+        "No dibujes texto, números, cotas ni etiquetas dentro del plano. "
+    )
+
+    # Bloques de aparatos por tipo de ambiente (se incluyen solo si se pidieron).
+    bloques_mobiliario = {
+        "bano": (
+            "BAÑO (incluir SIEMPRE y OBLIGATORIAMENTE inodoro y lavabo, GRANDES y "
+            "bien dibujados, son la clave para reconocerlo): "
+            "INODORO en planta = tanque rectangular contra el muro + taza ovalada "
+            "(~0.4x0.7m). "
+            "LAVABO = óvalo o círculo (~0.5x0.4m) con un punto central (desagüe) sobre "
+            "un mueble. "
+            "DUCHA = cuadrado de ~0.9x0.9m con una diagonal y un punto de desagüe, "
+            "o BAÑERA = rectángulo de ~0.7x1.7m con interior redondeado y desagüe en un extremo. "
+        ),
+        "cocina": (
+            "COCINA, en su cuarto propio (incluir SIEMPRE y OBLIGATORIAMENTE estos "
+            "elementos, GRANDES y bien definidos): "
+            "MESÓN/ENCIMERA con REPISAS = banda continua de ~0.6m de profundidad en "
+            "LÍNEA o en L pegada a los muros, con la estufa y el fregadero integrados. "
+            "ESTUFA/COCINA bien marcada = cuadrado de ~0.6x0.6m con 4 círculos (quemadores). "
+            "FREGADERO = rectángulo con uno o dos óvalos interiores y un grifo. "
+            "FRIGORÍFICO = cuadrado de ~0.6m con una marca de puerta. "
+        ),
+        "sala": (
+            "SALA / LIVING (incluir SIEMPRE y OBLIGATORIAMENTE mobiliario de estar GRANDE): "
+            "SOFÁ amplio = rectángulo (~0.9x2.0m) con respaldo y reposabrazos marcados "
+            "y los cojines como subdivisiones internas (puede añadirse un segundo sofá o sillón). "
+            "MESA DE CENTRO = rectángulo u óvalo (~0.6x1.1m) frente al sofá. "
+            "TV / MUEBLE DE TV = rectángulo fino y alargado contra el muro de enfrente, "
+            "con la TV como una banda delgada encima. "
+        ),
+        "dormitorio": (
+            "DORMITORIO (incluir SIEMPRE y OBLIGATORIAMENTE estos muebles, GRANDES): "
+            "CAMA = rectángulo (1.4x2.0m doble o 0.9x2.0m individual) con la almohada "
+            "como una banda en la cabecera; MESA DE NOCHE = cuadradito a un lado; "
+            "ARMARIO/REPISAS = rectángulo alargado y poco profundo (~0.6m) contra un "
+            "muro, con línea de puertas. "
+        ),
+        "comedor": (
+            "COMEDOR: MESA grande = rectángulo u óvalo central (~0.9x1.6m) con 4–6 "
+            "SILLAS (cuadraditos) claramente visibles alrededor. "
+        ),
+    }
+
+    tipos = tipos_pedidos or set(bloques_mobiliario.keys())
+    # Orden estable y priorizando los ambientes con iconos más distintivos.
+    orden = ["bano", "cocina", "sala", "dormitorio", "comedor"]
+    furniture_instructions = estilo_base + "".join(
+        bloques_mobiliario[t] for t in orden if t in tipos
     )
 
     # Instrucción final robusta
@@ -377,9 +569,11 @@ def build_prompt_text(
         f"{scale_instructions}"
         f"{floor_text}"
         f"{distribution_instructions}"
+        f"{framing_instructions}"
         f"{entrance_text}"
         f"{escaleras_text}"
         f"{rooms_text}"
+        f"{layout_rules}"
         f"Instrucciones adicionales del usuario (solo considerar distribución interna): {prompt_text}. "
         f"{furniture_instructions}"
         "Cumple criterios de Neufert para dimensiones mínimas, circulaciones y ventilación. "
@@ -400,10 +594,11 @@ def generate_floorplan_image(
     distrib_coords,
     prompt_text: str,
     output_dir: str,
-    size: str = None,  
+    size: str = None,
     entrance_index: int = None,
     rooms: list = None,
-) -> Union[str, List[str]]:
+    current_floor: int = 1,
+) -> str:
    
   
     validate_floorplan_parameters(metros, pisos, rooms)
@@ -416,7 +611,7 @@ def generate_floorplan_image(
 
     if size not in GPT_IMAGE_ALLOWED_SIZES:
         print(
-            f"[Aviso] Tamaño '{size}' no es válido para gpt-image-1. "
+            f"[Aviso] Tamaño '{size}' no es válido para {OPENAI_IMAGE_MODEL}. "
             "Usando '1024x1024' por defecto."
         )
         size = "1024x1024"
@@ -424,98 +619,92 @@ def generate_floorplan_image(
     os.makedirs(output_dir, exist_ok=True)
 
     client = _get_openai_client()
-    generated_files: List[str] = []
-    reduced_files: List[str] = []
+    raw_path = None
+    final_path = None
 
     try:
-        if pisos == 1:
-            timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
-            final_path = os.path.join(output_dir, f"plan_{timestamp}.png")
+        # SIEMPRE generamos UNA sola imagen (la del piso indicado por current_floor).
+        # Los pisos superiores se duplican a partir de este plano para mantener la
+        # misma estructura (regenerar produce inconsistencias estructurales).
+        timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+        suffix = f"_piso{current_floor}" if (pisos and pisos > 1) else ""
+        raw_path = os.path.join(output_dir, f"plan_{timestamp}{suffix}_raw.png")
+        final_path = os.path.join(output_dir, f"plan_{timestamp}{suffix}.png")
 
-            final_prompt = build_prompt_text(
-                metros,
-                pisos,
-                distrib_coords,
-                prompt_text,
-                entrance_index,
-                rooms,
-                current_floor=1,
+        final_prompt = build_prompt_text(
+            metros,
+            pisos,
+            distrib_coords,
+            prompt_text,
+            entrance_index,
+            rooms,
+            current_floor=current_floor,
+        )
+
+        print(f"Generando plano (piso {current_floor} de {pisos}) con tamaño {size}:")
+        print(final_prompt)
+
+        # Aprovechamos las capacidades de gpt-image: fondo OPACO (blanco, no
+        # transparente) y PNG sin pérdida -> líneas más limpias para el ML.
+        gen_kwargs = dict(
+            model=OPENAI_IMAGE_MODEL,
+            prompt=final_prompt,
+            size=size,
+            n=1,
+            quality="high",          # máxima legibilidad de líneas
+            background="opaque",     # fondo blanco sólido (no transparente)
+            output_format="png",     # PNG lossless (sin artefactos JPEG)
+        )
+        try:
+            result = client.images.generate(**gen_kwargs)
+        except BadRequestError as e_params:
+            # Si esta versión del modelo no acepta algún parámetro opcional,
+            # reintentamos solo con los parámetros básicos garantizados.
+            print(
+                f"[Aviso] {OPENAI_IMAGE_MODEL} rechazó parámetros opcionales "
+                f"({e_params}); reintentando con parámetros básicos."
             )
-
-            print("Generando plano con prompt:")
-            print(final_prompt)
-
             result = client.images.generate(
-                model="gpt-image-1",
+                model=OPENAI_IMAGE_MODEL,
                 prompt=final_prompt,
                 size=size,
                 n=1,
-                quality="high",  # mejor legibilidad de líneas
+                quality="high",
             )
 
-            b64 = result.data[0].b64_json
-            with open(final_path, "wb") as f:
-                f.write(base64.b64decode(b64))
+        b64 = result.data[0].b64_json
+        with open(raw_path, "wb") as f:
+            f.write(base64.b64decode(b64))
 
-            # Reducir resolución para ML (nearest, 0.5)
-            reduced_path = final_path.replace(".png", "_reduced.png")
-            reducir_resolucion(final_path, reduced_path, escala=0.5, metodo_remuestreo='nearest')
-            print(f"Imagen reducida para ML guardada en: {reduced_path}")
+        # Exportar el plano a su resolución final (escala con la cantidad de
+        # ambientes), preservando la proporción, en RGBA a 96 ppp. FloorTrans
+        # reduce la imagen a <=512 px por su cuenta, así que no perdemos detalle
+        # para el ML y, a la vez, entregamos un plano nítido para visualización.
+        with Image.open(raw_path) as _img:
+            gen_w, gen_h = _img.size
+        target_wh = _calcular_resolucion_objetivo(rooms, gen_w, gen_h)
+        _exportar_plano_alta_resolucion(raw_path, final_path, target_wh)
+        print(
+            f"Plano final {target_wh[0]}x{target_wh[1]} @ {RES_DPI}ppp "
+            f"guardado en: {final_path}"
+        )
 
-            # Retornar la imagen reducida para ML
-            return os.fspath(reduced_path)
+        # El PNG crudo de gpt-image ya no se necesita.
+        try:
+            os.remove(raw_path)
+        except Exception:
+            pass
 
-        else:
-            for floor_num in range(1, pisos + 1):
-                timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
-                final_path = os.path.join(
-                    output_dir, f"plan_{timestamp}_piso{floor_num}.png"
-                )
-
-                final_prompt = build_prompt_text(
-                    metros,
-                    pisos,
-                    distrib_coords,
-                    prompt_text,
-                    entrance_index,
-                    rooms,
-                    current_floor=floor_num,
-                )
-
-                print(f"Generando plano PISO {floor_num} con tamaño: {size}")
-                print(f"Prompt: {final_prompt}")
-
-                result = client.images.generate(
-                    model="gpt-image-1",
-                    prompt=final_prompt,
-                    size=size,
-                    n=1,
-                    quality="high",
-                )
-
-                b64 = result.data[0].b64_json
-                with open(final_path, "wb") as f:
-                    f.write(base64.b64decode(b64))
-
-                # Reducir resolución para ML (nearest, 0.5)
-                reduced_path = final_path.replace(".png", "_reduced.png")
-                reducir_resolucion(final_path, reduced_path, escala=0.5, metodo_remuestreo='nearest')
-                print(f"Imagen reducida para ML guardada en: {reduced_path}")
-                reduced_files.append(reduced_path)
-
-                generated_files.append(final_path)
-
-            # Retornar las imágenes reducidas para ML
-            return reduced_files
+        return os.fspath(final_path)
 
     except Exception as e:
-        for file_path in generated_files + reduced_files:
+        for fp in (raw_path, final_path):
             try:
-                if os.path.exists(file_path):
-                    os.remove(file_path)
+                if fp and os.path.exists(fp):
+                    os.remove(fp)
             except Exception:
                 pass
-        raise RuntimeError(f"Error generando planos: {str(e)}")
+        raise RuntimeError(f"Error generando plano: {str(e)}")
 
 
 

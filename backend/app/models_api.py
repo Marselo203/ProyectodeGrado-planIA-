@@ -7,6 +7,7 @@ class Projects(models.Model):
     name = models.TextField()
     client = models.TextField(null=True, blank=True)
     created_by = models.UUIDField(null=True, blank=True)
+    floors = models.IntegerField(default=1)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

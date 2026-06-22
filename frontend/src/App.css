@@ -31,7 +31,7 @@ body {
   justify-content: center;
   align-items: center;
   min-height: 100vh;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: linear-gradient(135deg, #2b5748 0%, #273338 100%);
 }
 
 .login-form {
@@ -71,13 +71,13 @@ body {
 
 .form-group input:focus {
   outline: none;
-  border-color: #667eea;
+  border-color: #2b5748;
 }
 
 .login-button {
   width: 100%;
   padding: 0.75rem;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: linear-gradient(135deg, #2b5748 0%, #273338 100%);
   color: white;
   border: none;
   border-radius: 5px;
@@ -176,7 +176,7 @@ body {
 .actions-card h2 {
   margin-bottom: 1rem;
   color: #333;
-  border-bottom: 2px solid #667eea;
+  border-bottom: 2px solid #2b5748;
   padding-bottom: 0.5rem;
 }
 
@@ -208,7 +208,7 @@ body {
 .admin-button,
 .action-button {
   padding: 0.75rem 1rem;
-  background-color: #667eea;
+  background-color: #2b5748;
   color: white;
   text-decoration: none;
   border: none;
@@ -220,7 +220,7 @@ body {
 
 .admin-button:hover,
 .action-button:hover {
-  background-color: #5a6fd8;
+  background-color: #273338;
 }
 
 .action-button:disabled {

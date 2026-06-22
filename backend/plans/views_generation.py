@@ -164,6 +164,60 @@ def _copy_svg_to_unity_resources(svg_source_path: str) -> str | None:
         return None
 
 
+def _duplicate_floor_svg(project, src_svg_abs, image_asset_id, floor, total_floors):
+    """
+    Duplica el SVG del piso 1 como un nuevo piso del proyecto: copia el MISMO
+    plano (sin regenerar la imagen, para no introducir inconsistencias
+    estructurales), crea Asset(svg) + Plan etiquetados 'Piso N' y lo copia a Unity.
+    Devuelve un dict con la info del piso duplicado.
+    """
+    src_svg_abs = os.fspath(src_svg_abs)
+    base_dir = os.path.dirname(src_svg_abs)
+    root, ext = os.path.splitext(os.path.basename(src_svg_abs))
+    dst_abs = os.path.join(base_dir, f"{root}_piso{floor}{ext}")
+    shutil.copy2(src_svg_abs, dst_abs)
+
+    try:
+        rel = os.path.relpath(dst_abs, os.fspath(settings.MEDIA_ROOT))
+    except ValueError:
+        rel = os.path.basename(dst_abs)
+    rel = rel.replace("\\", "/")
+
+    svg_asset = Asset.objects.create(
+        project_id=project.id,
+        kind="svg",
+        path=rel,
+        metadata={
+            "source_image_asset_id": str(image_asset_id),
+            "generator": "FloorTrans",
+            "floor": floor,
+            "total_floors": total_floors,
+            "name": f"Piso {floor}",
+            "duplicated_from_floor": 1,
+        },
+    )
+
+    plan_id = None
+    if Plan:
+        plan_obj = Plan.objects.create(
+            project_id=project.id,
+            name=f"Piso {floor}",
+            base_asset_id=svg_asset.id,
+            status="analyzed",
+            metadata={"floor": floor, "svg_asset_id": str(svg_asset.id), "duplicated_from_floor": 1},
+        )
+        plan_id = str(plan_obj.id)
+
+    _copy_svg_to_unity_resources(dst_abs)
+
+    return {
+        "floor": floor,
+        "svg_asset_id": str(svg_asset.id),
+        "svg_url": _media_url_from_abs(dst_abs),
+        "plan_id": plan_id,
+    }
+
+
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 @parser_classes([JSONParser, MultiPartParser, FormParser])
@@ -208,6 +262,14 @@ def start_generation(request):
             floors = int(params.get("floors")) if "floors" in (params or {}) else int(data.get("pisos", 0))
         except Exception:
             floors = 0
+
+        # Piso actual que se está generando (1..floors). Sirve para segmentar el
+        # proyecto en un SVG por piso.
+        try:
+            current_floor = int(params.get("floor") or 1)
+        except Exception:
+            current_floor = 1
+        current_floor = max(1, current_floor)
 
         dist_asset_id = data.get("distribution_asset_id")
         dist_file = files.get("distribution_image")
@@ -287,9 +349,12 @@ def start_generation(request):
                 distrib_coords=coords,
                 prompt_text=text,
                 output_dir=gen_dir,
-                size="1024x1024",
+                # size=None => el lienzo (cuadrado/vertical/apaisado) se elige
+                # según la forma del lote para que el plano quepa COMPLETO.
+                size=None,
                 entrance_index=params.get("entrance_index"),
                 rooms=params.get("rooms"),
+                current_floor=current_floor,
             )
         except Exception as e:
             logger.exception("Proveedor de imágenes falló")
@@ -312,12 +377,12 @@ def start_generation(request):
             metadata={
                 "role": "generated_plan",
                 "distribution_asset_id": dist_asset_id,
-                "source": "openai_gpt_image_1",
+                "source": "openai_gpt_image_1_5",
             },
         )
 
         # === 2.5) Guardar GENERATION con el asset de imagen ===
-        model_name = "openai:gpt-image-1"
+        model_name = "openai:gpt-image-1.5"
         status_str = "succeeded"
         logs = "image generated"
 
@@ -361,6 +426,7 @@ def start_generation(request):
         try:
             vt_result = process_floorplan_and_store(
                 image_file_path=img_path,
+                project_id=project.id,
                 project_name=project.name,
                 client_name=project.client or "",
                 created_by_user_id=getattr(request.user, "id", None),
@@ -386,21 +452,13 @@ def start_generation(request):
         if not svg_abs_path or not os.path.exists(svg_abs_path):
             return Response({"ok": False, "error": "No se encontró el SVG generado."}, status=500)
 
-        # Registrar Asset(svg)
-        try:
-            rel_svg_path = os.path.relpath(os.fspath(svg_abs_path), os.fspath(settings.MEDIA_ROOT))
-        except ValueError:
-            rel_svg_path = os.path.basename(os.fspath(svg_abs_path))
+        # Registrar Asset(svg) y Plan — usar los ya creados por process_floorplan_and_store
+        plan_id = None
+        svg_asset_id_str = None
+        if isinstance(vt_result, dict):
+            plan_id = vt_result.get("plan_id")
+            svg_asset_id_str = vt_result.get("svg_asset_id")
 
-        svg_asset = Asset.objects.create(
-            project_id=project.id,
-            kind="svg",
-            path=rel_svg_path.replace("\\", "/"),
-            metadata={
-                "source_image_asset_id": str(image_asset.id),
-                "generator": "FloorTrans",
-            },
-        )
         svg_url = _media_url_from_abs(svg_abs_path)
         
         # Copiar el SVG a la carpeta de Unity Assets/Resources
@@ -408,57 +466,102 @@ def start_generation(request):
         if unity_svg_path:
             logger.info("SVG exportado a Unity: %s", unity_svg_path)
 
-        # Crear Plan (si tienes ORM), y actualizar Generation.output_plan
-        if Plan:
-            plan_obj = Plan.objects.create(
+        # Solo crear Plan/Asset si process_floorplan_and_store no los creo
+        if not plan_id:
+            try:
+                rel_svg_path = os.path.relpath(os.fspath(svg_abs_path), os.fspath(settings.MEDIA_ROOT))
+            except ValueError:
+                rel_svg_path = os.path.basename(os.fspath(svg_abs_path))
+
+            svg_asset = Asset.objects.create(
                 project_id=project.id,
-                name=f"Plano generado {timezone.now().strftime('%Y-%m-%d %H:%M')}",
-                base_asset_id=svg_asset.id,  # puedes dejar la imagen si prefieres
-                status="analyzed",
+                kind="svg",
+                path=rel_svg_path.replace("\\", "/"),
                 metadata={
-                    "prompt_id": str(prompt_id),
-                    "image_asset_id": str(image_asset.id),
-                    "svg_asset_id": str(svg_asset.id),
+                    "source_image_asset_id": str(image_asset.id),
+                    "generator": "FloorTrans",
                 },
             )
-            plan_id = str(plan_obj.id)
-            # actualizar Generation con el plan
-            Generation.objects.filter(id=generation_id).update(output_plan_id=plan_id)
-        else:
-            # SQL crudo
-            with connection.cursor() as cur:
-                cur.execute(
-                    """
-                    INSERT INTO plans (id, project_id, name, base_asset_id, status, metadata)
-                    VALUES (uuid_generate_v4(), %s, %s, %s, 'analyzed', %s::jsonb)
-                    RETURNING id
-                    """,
-                    [
-                        str(project.id),
-                        f"Plano generado {timezone.now().strftime('%Y-%m-%d %H:%M')}",
-                        str(svg_asset.id),
-                        json.dumps({
-                            "prompt_id": str(prompt_id),
-                            "image_asset_id": str(image_asset.id),
-                            "svg_asset_id": str(svg_asset.id),
-                        }),
-                    ],
+            svg_asset_id_str = str(svg_asset.id)
+
+            if Plan:
+                plan_obj = Plan.objects.create(
+                    project_id=project.id,
+                    name=f"Plano generado {timezone.now().strftime('%Y-%m-%d %H:%M')}",
+                    base_asset_id=svg_asset.id,
+                    status="analyzed",
+                    metadata={
+                        "prompt_id": str(prompt_id),
+                        "image_asset_id": str(image_asset.id),
+                        "svg_asset_id": str(svg_asset.id),
+                    },
                 )
-                plan_id = cur.fetchone()[0]
-            with connection.cursor() as cur:
-                cur.execute("UPDATE generations SET output_plan=%s WHERE id=%s", [str(plan_id), str(generation_id)])
+                plan_id = str(plan_obj.id)
+                Generation.objects.filter(id=generation_id).update(output_plan_id=plan_id)
+            else:
+                with connection.cursor() as cur:
+                    cur.execute(
+                        """
+                        INSERT INTO plans (id, project_id, name, base_asset_id, status, metadata)
+                        VALUES (uuid_generate_v4(), %s, %s, %s, 'analyzed', %s::jsonb)
+                        RETURNING id
+                        """,
+                        [
+                            str(project.id),
+                            f"Plano generado {timezone.now().strftime('%Y-%m-%d %H:%M')}",
+                            str(svg_asset.id),
+                            json.dumps({
+                                "prompt_id": str(prompt_id),
+                                "image_asset_id": str(image_asset.id),
+                                "svg_asset_id": str(svg_asset.id),
+                            }),
+                        ],
+                    )
+                    plan_id = cur.fetchone()[0]
+                with connection.cursor() as cur:
+                    cur.execute("UPDATE generations SET output_plan=%s WHERE id=%s", [str(plan_id), str(generation_id)])
+
+        # Etiquetar el piso en el asset SVG (y su nombre) para segmentar el
+        # proyecto por piso y mostrarlo en la barra lateral del frontend.
+        if svg_asset_id_str:
+            try:
+                _svg_asset = Asset.objects.get(id=svg_asset_id_str)
+                _svg_asset.metadata = {
+                    **(_svg_asset.metadata or {}),
+                    "floor": current_floor,
+                    "total_floors": floors,
+                    "name": f"Piso {current_floor}",
+                }
+                _svg_asset.save(update_fields=["metadata"])
+            except Exception:
+                logger.warning("No se pudo etiquetar el piso del asset SVG", exc_info=True)
+
+        # Duplicar el plano del piso 1 para los pisos superiores (misma estructura,
+        # SIN regenerar la imagen: evita inconsistencias estructurales entre pisos).
+        extra_floors = []
+        if floors and floors > 1 and svg_abs_path and os.path.exists(svg_abs_path):
+            for f_num in range(2, floors + 1):
+                try:
+                    extra_floors.append(
+                        _duplicate_floor_svg(project, svg_abs_path, image_asset.id, f_num, floors)
+                    )
+                except Exception:
+                    logger.exception("No se pudo duplicar el piso %s", f_num)
 
         return Response(
             {
                 "ok": True,
                 "message": "SVG generado y plan creado correctamente.",
+                "floor": current_floor,
+                "floors_total": floors,
+                "extra_floors": extra_floors,
                 "prompt_id": str(prompt_id),
                 "generation_id": str(generation_id),
                 "image_asset_id": str(image_asset.id),
                 "image_url": image_url,
-                "svg_asset_id": str(svg_asset.id),
-                "svg_url": svg_url,                 # <- úsalo en el frontend para la vista previa
-                "plan_id": str(plan_id),            # <- úsalo para abrir el editor con ese plan
+                "svg_asset_id": str(svg_asset_id_str),
+                "svg_url": svg_url,
+                "plan_id": str(plan_id),
                 "echo": {
                     "project_id": str(project.id),
                     "coords_len": len(coords),
@@ -530,6 +633,7 @@ def import_and_vectorize_plan(request):
         try:
             vectorization_result = process_floorplan_and_store(
                 image_file_path=png_abs_path,
+                project_id=project.id,
                 project_name=project.name,
                 plan_name=f"Plano importado {timestamp}",
                 model_path=FLOORTRANS_MODEL_PATH,
@@ -547,45 +651,54 @@ def import_and_vectorize_plan(request):
             imported_png_asset.delete()
             return Response({"ok": False, "error": "La vectorización no produjo un archivo SVG."}, status=500)
 
-        # --- 4. Guardar el SVG resultante como un nuevo Asset ---
-        rel_svg_path = os.path.relpath(svg_abs_path, settings.MEDIA_ROOT).replace("\\", "/")
-        svg_asset = Asset.objects.create(
-            project=project,
-            kind="svg",
-            path=rel_svg_path,
-            metadata={"source_image_asset_id": str(imported_png_asset.id), "generator": "FloorTrans_Import"}
-        )
-        
+        # --- 4. Usar el plan y asset ya creados por process_floorplan_and_store ---
+        # process_floorplan_and_store ya crea Plan + Asset(svg) internamente
+        plan_id = None
+        svg_asset_id = None
+        if isinstance(vectorization_result, dict):
+            plan_id = vectorization_result.get("plan_id")
+            svg_asset_id = vectorization_result.get("svg_asset_id")
+
         # Copiar el SVG a la carpeta de Unity Assets/Resources
         unity_svg_path = _copy_svg_to_unity_resources(svg_abs_path)
         if unity_svg_path:
             logger.info("SVG importado exportado a Unity: %s", unity_svg_path)
 
-        # --- 5. Crear un objeto Plan para representar este plano importado ---
-        plan_name = f"Plano importado {timezone.now().strftime('%Y-%m-%d %H:%M')}"
-        if Plan:
-            plan_obj = Plan.objects.create(
+        # Si no se obtuvo plan_id del resultado (fallback), crear uno
+        if not plan_id:
+            rel_svg_path = os.path.relpath(svg_abs_path, settings.MEDIA_ROOT).replace("\\", "/")
+            svg_asset = Asset.objects.create(
                 project=project,
-                name=plan_name,
-                base_asset=svg_asset,
-                status="imported",
-                metadata={"svg_asset_id": str(svg_asset.id)}
+                kind="svg",
+                path=rel_svg_path,
+                metadata={"source_image_asset_id": str(imported_png_asset.id), "generator": "FloorTrans_Import"}
             )
-            plan_id = str(plan_obj.id)
-        else: # Fallback con SQL crudo
-            with connection.cursor() as cur:
-                cur.execute(
-                    "INSERT INTO plans (id, project_id, name, base_asset_id, status, metadata) VALUES (uuid_generate_v4(), %s, %s, %s, 'imported', %s::jsonb) RETURNING id",
-                    [str(project.id), plan_name, str(svg_asset.id), json.dumps({"svg_asset_id": str(svg_asset.id)})]
+            svg_asset_id = str(svg_asset.id)
+
+            plan_name = f"Plano importado {timezone.now().strftime('%Y-%m-%d %H:%M')}"
+            if Plan:
+                plan_obj = Plan.objects.create(
+                    project=project,
+                    name=plan_name,
+                    base_asset=svg_asset,
+                    status="imported",
+                    metadata={"svg_asset_id": str(svg_asset.id)}
                 )
-                plan_id = cur.fetchone()[0]
+                plan_id = str(plan_obj.id)
+            else:
+                with connection.cursor() as cur:
+                    cur.execute(
+                        "INSERT INTO plans (id, project_id, name, base_asset_id, status, metadata) VALUES (uuid_generate_v4(), %s, %s, %s, 'imported', %s::jsonb) RETURNING id",
+                        [str(project.id), plan_name, str(svg_asset.id), json.dumps({"svg_asset_id": str(svg_asset.id)})]
+                    )
+                    plan_id = cur.fetchone()[0]
 
         return Response({
             "ok": True,
             "message": "Plano importado y vectorizado correctamente.",
-            "svg_asset_id": str(svg_asset.id),
+            "svg_asset_id": str(svg_asset_id),
             "svg_url": _media_url_from_abs(svg_abs_path),
-            "plan_id": plan_id
+            "plan_id": str(plan_id)
         }, status=status.HTTP_201_CREATED)
 
     except Exception as e:

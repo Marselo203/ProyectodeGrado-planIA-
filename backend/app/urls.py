@@ -4,10 +4,15 @@ from django.urls import path, include
 from django.conf import settings
 from django.conf.urls.static import static
 
-from .views_auth import csrf_token_view, login_view, logout_view, current_user_view, register_view, change_password_view
+from .views_auth import (
+    csrf_token_view, login_view, logout_view, current_user_view, 
+    register_view, change_password_view, password_reset_request_view, 
+    password_reset_confirm_view
+)
 from .views_api import (
     ProjectListCreateView,
     AssetUploadView,
+    SvgSaveView,
     PromptCreateView,
     GenerationCreateView,
     AssetListView,
@@ -24,9 +29,12 @@ urlpatterns = [
     path("api/current_user/", current_user_view),
     path("api/register/", register_view),
     path("api/change-password/", change_password_view),
+    path("api/password-reset/", password_reset_request_view),
+    path("api/password-reset/confirm/", password_reset_confirm_view),
 
     # Proyectos / assets / generación
     path("api/projects/", ProjectListCreateView.as_view()),
+    path("api/assets/svg/", SvgSaveView.as_view()),
     path("api/assets/", AssetUploadView.as_view()),
     path("api/prompts/", PromptCreateView.as_view()),
     path("api/generations/", GenerationCreateView.as_view()),

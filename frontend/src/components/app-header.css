@@ -1,0 +1,129 @@
+/* frontend/src/components/app-header.css
+   Estilos propios del header compartido. Se mantienen aquí (y no solo en
+   workspace.css) para garantizar que el logo resalte y el avatar use la
+   paleta de marca de forma consistente en toda la interfaz. */
+
+/* Insignia clara para que el logo no se pierda sobre el header verde oscuro */
+.ws-logo-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #fff;
+  border-radius: 12px;
+  padding: 4px 9px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.ws-logo-badge:hover {
+  transform: scale(1.04);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+}
+.ws-logo-badge .ws-logo {
+  height: 40px;
+  width: auto;
+  display: block;
+  user-select: none;
+  filter: none;
+}
+
+/* Avatar del usuario con la paleta de marca (mayor especificidad para ganar) */
+.ws-header .ws-user-avatar {
+  background: linear-gradient(135deg, #2b5748, #618764);
+}
+
+/* El header compartido debe quedar por encima del fondo cuadriculado del
+   launcher Y de .launcher-main (que también usa z-index:1 y, al ir después
+   en el DOM, taparía el menú de usuario e impediría hacer clic en sus
+   opciones). Por eso lo elevamos por encima del contenido principal. */
+.launcher > .ws-header {
+  position: relative;
+  z-index: 20;
+}
+
+/* ===== Animaciones del header ===== */
+/* Entrada suave del header al montar la vista */
+.ws-header {
+  animation: wsHeaderIn 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes wsHeaderIn {
+  from { opacity: 0; transform: translateY(-14px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+/* El logo aparece con un leve rebote */
+.ws-logo-badge {
+  animation: wsLogoPop 0.5s 0.08s backwards cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@keyframes wsLogoPop {
+  from { opacity: 0; transform: scale(0.6); }
+  to   { opacity: 1; transform: scale(1); }
+}
+
+/* Acciones contextuales y menú de usuario entran desde la derecha */
+.ws-header-right > * {
+  animation: wsFadeInRight 0.45s 0.12s backwards ease;
+}
+
+@keyframes wsFadeInRight {
+  from { opacity: 0; transform: translateX(12px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+
+/* Realce del botón de usuario al interactuar */
+.ws-user-btn {
+  transition: border-color 0.2s ease, transform 0.18s ease, box-shadow 0.2s ease;
+}
+.ws-user-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
+}
+.ws-user-btn:active {
+  transform: translateY(0) scale(0.97);
+}
+
+/* El avatar reacciona al abrir el menú */
+.ws-user-menu.open .ws-user-avatar {
+  animation: wsAvatarPulse 0.4s ease;
+}
+
+@keyframes wsAvatarPulse {
+  0%   { transform: scale(1); }
+  50%  { transform: scale(1.12); }
+  100% { transform: scale(1); }
+}
+
+/* Entrada escalonada de las opciones del menú desplegable */
+.ws-user-menu.open .ws-user-dd-header,
+.ws-user-menu.open .ws-user-item {
+  animation: wsItemIn 0.3s backwards ease;
+}
+.ws-user-menu.open .ws-user-dd-header { animation-delay: 0.04s; }
+.ws-user-menu.open .ws-user-item:nth-of-type(1) { animation-delay: 0.09s; }
+.ws-user-menu.open .ws-user-item:nth-of-type(2) { animation-delay: 0.14s; }
+
+@keyframes wsItemIn {
+  from { opacity: 0; transform: translateY(-6px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+/* Las opciones se desplazan ligeramente al pasar el cursor */
+.ws-user-item {
+  transition: background 0.18s ease, transform 0.12s ease, color 0.18s ease;
+}
+.ws-user-item:hover {
+  transform: translateX(3px);
+}
+
+/* Respeta la preferencia del sistema de movimiento reducido */
+@media (prefers-reduced-motion: reduce) {
+  .ws-header,
+  .ws-logo-badge,
+  .ws-header-right > *,
+  .ws-user-menu.open .ws-user-avatar,
+  .ws-user-menu.open .ws-user-dd-header,
+  .ws-user-menu.open .ws-user-item {
+    animation: none;
+  }
+}

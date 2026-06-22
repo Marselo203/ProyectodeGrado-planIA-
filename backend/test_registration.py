@@ -14,11 +14,25 @@ from django.contrib.auth.models import User
 def test_registration():
     client = Client()
     
+    # Test case 0: Weak password rejected
+    print("Testing weak password rejection...")
+    response = client.post('/api/register/', {
+        'username': 'weakuser',
+        'password': 'password123',
+        'email': 'weakuser@example.com',
+        'first_name': 'Weak',
+        'last_name': 'User'
+    }, content_type='application/json')
+    if response.status_code == 400:
+        print("✅ Weak password rejected correctly")
+    else:
+        print(f"❌ Weak password test failed: {response.status_code} - {response.content}")
+
     # Test case 1: Successful registration
-    print("Testing successful registration...")
+    print("\nTesting successful registration...")
     response = client.post('/api/register/', {
         'username': 'newuser',
-        'password': 'password123',
+        'password': 'StrongPassword123!',
         'email': 'newuser@example.com',
         'first_name': 'New',
         'last_name': 'User'
@@ -35,9 +49,10 @@ def test_registration():
     print("\nTesting duplicate username...")
     response = client.post('/api/register/', {
         'username': 'newuser',
-        'password': 'password456',
+        'password': 'StrongPassword123!',
+        'email': 'dupuser@example.com',
     }, content_type='application/json')
-    
+
     if response.status_code == 400:
         print("✅ Duplicate username rejected correctly")
     else:

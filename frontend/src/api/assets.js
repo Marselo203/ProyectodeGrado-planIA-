@@ -1,8 +1,6 @@
 //fronend/src/api/assets.js
 import { baseFetch, safeJson, getCookie } from "./base"
 
-import axios from "../utils/axiosConfig";
-
 export async function uploadDistributionPng({ file, project_id }) {
   const csrftoken = await getCookie("csrftoken")
   const form = new FormData()
@@ -19,13 +17,16 @@ export async function uploadDistributionPng({ file, project_id }) {
   if (!res.ok) throw new Error(data?.detail || "No se pudo subir la distribución")
   return data
 }
-export async function uploadSvg(file, project_id) {
-  const fd = new FormData();
-  fd.append("file", file);
-  if (project_id) fd.append("project_id", project_id);
-  fd.append("kind", "svg");
-  const { data } = await axios.post("/api/assets/", fd, {
-    headers: { "Content-Type": "multipart/form-data" },
+// Guarda el SVG editado. Si se pasa asset_id, SOBREESCRIBE ese plano
+// (el que se está editando); si no, crea uno nuevo en el proyecto.
+export async function saveSvg({ svg, project_id, asset_id }) {
+  const csrftoken = await getCookie("csrftoken")
+  const res = await baseFetch("/api/assets/svg/", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-CSRFToken": csrftoken },
+    body: JSON.stringify({ svg, project_id, asset_id: asset_id || null }),
   });
-  return data; // {id, path, kind, project_id}
+  const data = await safeJson(res);
+  if (!res.ok) throw new Error(data?.detail || "No se pudo guardar el SVG");
+  return data; // {id, path, kind, project_id, updated}
 }

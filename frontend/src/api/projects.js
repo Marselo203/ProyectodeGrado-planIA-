@@ -8,12 +8,12 @@ export async function listProjects() {
   return data   // [{id,name,client,created_at}, ...]
 }
 
-export async function createProject({ name, client }) {
+export async function createProject({ name, client, floors }) {
   const csrftoken = await getCookie("csrftoken")
   const res = await baseFetch("/api/projects/", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-CSRFToken": csrftoken },
-    body: JSON.stringify({ name, client }),
+    body: JSON.stringify({ name, client, floors }),
   })
   const data = await safeJson(res)
   if (!res.ok) throw new Error(data?.detail || "No se pudo crear el proyecto")

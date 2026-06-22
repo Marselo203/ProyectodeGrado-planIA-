@@ -9,6 +9,8 @@ class Project(models.Model):
     name = models.TextField()
     client = models.TextField(blank=True, null=True)
     created_by = models.UUIDField(blank=True, null=True)
+    # Nº de pisos del proyecto (1-3). Cada piso se genera como un SVG aparte.
+    floors = models.IntegerField(default=1)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

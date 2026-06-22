@@ -1,23 +1,11 @@
 // frontend/src/pages/Workspace.jsx
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useNavigate, useLocation } from "react-router-dom";
 
-import { listProjects, createProject } from "../api/projects";
-import { uploadDistributionPng } from "../api/assets";
-import { requestPlanGeneration } from "../api/generation";
-import { changePassword } from "../api/auth";
-import ProfileModal from "../components/ProfileModal";
+import { listProjects } from "../api/projects";
+import AppHeader from "../components/AppHeader";
 
 import "./workspace.css";
-
-// Catálogo de habitaciones (mapeadas al dataset original)
-const ROOM_CONFIG = [
-  { key: "cocina", label: "Cocina", code: 29, basic: true }, // Kitchen
-  { key: "bano", label: "Baño", code: 6, basic: true }, // Bath
-  { key: "dormitorio", label: "Dormitorio", code: 7, basic: true }, // Bedroom
-  { key: "sala", label: "Sala / Living", code: 31 }, // LivingRoom
-  { key: "patio", label: "Patio / Exterior", code: 40 }, // Outdoor
-];
 
 function getCsrfToken() {
   const csrfCookie = document.cookie
@@ -31,10 +19,7 @@ function SidebarProjects({
   loading,
   selectedProject,
   onSelectProject,
-  createForm,
-  setCreateForm,
-  onCreateProject,
-  creating,
+  onNewProject,
   assets,
   assetsLoading,
   activeAssetId,
@@ -44,42 +29,34 @@ function SidebarProjects({
     <aside className="ws-sidebar">
       <div className="ws-sidebar-header">
         <div>
-          <div className="ws-sidebar-title">Proyectos</div>
+          <div className="ws-sidebar-title">
+            <span className="ws-sidebar-title-icon">📁</span> Proyectos
+          </div>
           <div className="ws-sidebar-subtitle">
-            Administra tus proyectos y planos generados.
+            Selecciona un proyecto y un plano.
           </div>
         </div>
+        <button
+          type="button"
+          className="ws-new-btn"
+          onClick={onNewProject}
+          title="Crear un nuevo proyecto desde la pantalla de inicio"
+        >
+          ＋ Nuevo
+        </button>
       </div>
 
-      <form className="ws-create" onSubmit={onCreateProject}>
-        <input
-          className="ws-input"
-          placeholder="Nombre del proyecto"
-          value={createForm.name}
-          onChange={(e) =>
-            setCreateForm((p) => ({ ...p, name: e.target.value }))
-          }
-          required
-        />
-        <input
-          className="ws-input"
-          placeholder="Cliente (opcional)"
-          value={createForm.client}
-          onChange={(e) =>
-            setCreateForm((p) => ({ ...p, client: e.target.value }))
-          }
-        />
-        <button className="ws-primary" type="submit" disabled={creating}>
-          {creating ? "Creando..." : "+ Nuevo proyecto"}
-        </button>
-      </form>
-
       <div className="ws-sidebar-section">
-        <div className="ws-sidebar-section-title">Lista de proyectos</div>
+        <div className="ws-sidebar-section-title">
+          📋 Mis proyectos
+          {projects.length > 0 && <span className="ws-count">{projects.length}</span>}
+        </div>
         {loading ? (
           <div className="ws-hint">Cargando…</div>
         ) : projects.length === 0 ? (
-          <div className="ws-hint">Aún no tienes proyectos.</div>
+          <div className="ws-hint">
+            Aún no tienes proyectos. Créalos desde 🏠 Inicio.
+          </div>
         ) : (
           <div className="ws-list">
             {projects.map((p) => (
@@ -89,12 +66,19 @@ function SidebarProjects({
                 className={`ws-proj ${selectedProject?.id === p.id ? "active" : ""
                   }`}
                 onClick={() => onSelectProject(p)}
+                title={`Proyecto: ${p.name}${p.client ? ` — Cliente: ${p.client}` : ""}`}
               >
-                <span className="dot" />
+                <span className="ws-proj-avatar">
+                  {(p.name || "P").charAt(0).toUpperCase()}
+                </span>
                 <div className="grow">
                   <div className="name">{p.name}</div>
-                  {p.client && <div className="client">{p.client}</div>}
+                  <div className="client">
+                    {p.client ? `👤 ${p.client}` : "Sin cliente"}
+                    {p.floors ? ` · 🏢 ${p.floors} piso${p.floors > 1 ? "s" : ""}` : ""}
+                  </div>
                 </div>
+                {selectedProject?.id === p.id && <span className="ws-proj-check">✓</span>}
               </button>
             ))}
           </div>
@@ -102,10 +86,13 @@ function SidebarProjects({
       </div>
 
       <div className="ws-sidebar-section ws-sidebar-section--plans">
-        <div className="ws-sidebar-section-title">Planos SVG del proyecto</div>
+        <div className="ws-sidebar-section-title">
+          🗺️ Planos del proyecto
+          {selectedProject && assets.length > 0 && <span className="ws-count">{assets.length}</span>}
+        </div>
         {!selectedProject && (
           <div className="ws-hint">
-            Selecciona un proyecto para ver sus planos generados.
+            Selecciona un proyecto para ver sus planos.
           </div>
         )}
         {selectedProject && assetsLoading && (
@@ -113,7 +100,7 @@ function SidebarProjects({
         )}
         {selectedProject && !assetsLoading && assets.length === 0 && (
           <div className="ws-hint">
-            Aún no hay planos SVG para este proyecto.
+            Este proyecto aún no tiene planos. Crea uno desde la pantalla de inicio.
           </div>
         )}
         {selectedProject && !assetsLoading && assets.length > 0 && (
@@ -139,7 +126,7 @@ function SidebarProjects({
                 </div>
                 {asset.created_at && (
                   <div className="ws-plan-meta">
-                    {asset.created_at.replace("T", " ").slice(0, 16)}
+                    📅 {asset.created_at.replace("T", " ").slice(0, 16)}
                   </div>
                 )}
               </button>
@@ -153,7 +140,7 @@ function SidebarProjects({
 
 export default function Workspace({ user, onLogout, logo }) {
   const navigate = useNavigate();
-  const importFileRef = useRef(null);
+  const location = useLocation();
 
   // === URL helpers ===========================================================
   const BACKEND_ORIGIN = (
@@ -207,44 +194,61 @@ export default function Workspace({ user, onLogout, logo }) {
   const [projects, setProjects] = useState([]);
   const [projLoading, setProjLoading] = useState(true);
   const [selectedProject, setSelectedProject] = useState(null);
-  const [creating, setCreating] = useState(false);
-  const [createForm, setCreateForm] = useState({ name: "", client: "" });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [userMenuOpen, setUserMenuOpen] = useState(false);
-  const [showProfileModal, setShowProfileModal] = useState(false);
 
-  // Parámetros de generación
-  const [m2, setM2] = useState("100");
-  const [floors, setFloors] = useState("1");
-  const [distributionFile, setDistributionFile] = useState(null);
-  const [distributionPreview, setDistributionPreview] = useState(null);
-  const [extraInstructions, setExtraInstructions] = useState("");
-
-  // Entrada principal (12 puntos)
-  const [entranceIndex, setEntranceIndex] = useState(null);
-
-  // Habitaciones parametrizadas
-  const [rooms, setRooms] = useState(() => {
-    const initial = {};
-    ROOM_CONFIG.forEach((cfg) => {
-      initial[cfg.key] = cfg.basic ? 1 : 0; // básicas empiezan en 1
-    });
-    return initial;
-  });
-  const [roomWarning, setRoomWarning] = useState("");
-
-  // Generación / resultados
-  const [submitting, setSubmitting] = useState(false);
   const [msg, setMsg] = useState(null);
   const [genResult, setGenResult] = useState(null);
   const [currentSvg, setCurrentSvg] = useState("");
   const [previewUrl, setPreviewUrl] = useState(null);
-  const [isImporting, setIsImporting] = useState(false);
 
   const [assets, setAssets] = useState([]);
   const [assetsLoading, setAssetsLoading] = useState(false);
   const [activeAssetId, setActiveAssetId] = useState("");
   const [exportingDxf, setExportingDxf] = useState(false);
+
+  // === Lienzo: zoom + paneo ==================================================
+  const canvasRef = useRef(null);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const dragRef = useRef(null);
+
+  const clampZoom = (z) => Math.min(6, Math.max(0.2, z));
+  const resetView = useCallback(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, []);
+
+  // Reinicia la vista cuando cambia el plano mostrado
+  useEffect(() => {
+    resetView();
+  }, [currentSvg, previewUrl, resetView]);
+
+  // Zoom con rueda (listener no pasivo para poder prevenir el scroll)
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const onWheel = (e) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      setZoom((z) => clampZoom(z * factor));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [currentSvg, previewUrl]);
+
+  function onCanvasMouseDown(e) {
+    dragRef.current = { sx: e.clientX, sy: e.clientY, px: pan.x, py: pan.y };
+  }
+  function onCanvasMouseMove(e) {
+    if (!dragRef.current) return;
+    setPan({
+      x: dragRef.current.px + (e.clientX - dragRef.current.sx),
+      y: dragRef.current.py + (e.clientY - dragRef.current.sy),
+    });
+  }
+  function endDrag() {
+    dragRef.current = null;
+  }
 
   // === Cargar proyectos ======================================================
   useEffect(() => {
@@ -253,7 +257,11 @@ export default function Workspace({ user, onLogout, logo }) {
         setProjLoading(true);
         const data = await listProjects();
         setProjects(data || []);
-        if (!selectedProject && data?.length) setSelectedProject(data[0]);
+        // Si venimos de "crear proyecto", seleccionamos ese proyecto.
+        const wanted = location.state?.selectProjectId;
+        const found = wanted && data?.find((p) => p.id === wanted);
+        if (found) setSelectedProject(found);
+        else if (!selectedProject && data?.length) setSelectedProject(data[0]);
       } catch (e) {
         console.error(e);
       } finally {
@@ -303,243 +311,13 @@ export default function Workspace({ user, onLogout, logo }) {
       setCurrentSvg("");
       setPreviewUrl(null);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedProject?.id]);
 
-  // === Auto-visualizar resultado de generación ===============================
-  useEffect(() => {
-    (async () => {
-      if (!genResult?.ok) return;
-
-      const svgUrl = genResult?.svg_url ? absUrl(genResult.svg_url) : null;
-      const imgUrl = genResult?.image_url ? absUrl(genResult.image_url) : null;
-
-      if (svgUrl) {
-        setPreviewUrl(svgUrl);
-        try {
-          const resp = await fetch(svgUrl, { credentials: "include" });
-          if (resp.ok) {
-            const raw = await resp.text();
-            const safe = sanitizeSvgText(raw);
-            if (safe) {
-              setCurrentSvg(safe);
-            }
-          }
-        } catch (e) {
-          console.warn("No se pudo leer el SVG:", e);
-        }
-      } else if (imgUrl) {
-        setCurrentSvg("");
-        setPreviewUrl(imgUrl);
-      }
-    })();
-  }, [genResult?.ok, genResult?.svg_url, genResult?.image_url]);
-
-  // === Validaciones ==========================================================
-  const size = useMemo(() => parseFloat(m2), [m2]);
-  const floorsInt = useMemo(() => parseInt(floors, 10), [floors]);
-  const m2Invalid = Number.isNaN(size) || size < 30 || size > 250;
-  const floorsInvalid = Number.isNaN(floorsInt) || floorsInt < 1 || floorsInt > 2;
-
-  const canGenerate = useMemo(() => {
-    return (
-      selectedProject &&
-      !m2Invalid &&
-      !floorsInvalid &&
-      distributionFile &&
-      distributionFile.type === "image/png" &&
-      !!entranceIndex
-    );
-  }, [selectedProject, m2Invalid, floorsInt, distributionFile, entranceIndex]);
-
+  // === Validaciones / flags ==================================================
   const canEdit = !!currentSvg;
 
   // === Acciones ==============================================================
-
-  async function handleCreateProject(e) {
-    e.preventDefault();
-    if (!createForm.name.trim()) return;
-    try {
-      setCreating(true);
-      const p = await createProject({
-        name: createForm.name.trim(),
-        client: createForm.client.trim(),
-      });
-      setProjects((arr) => [p, ...arr]);
-      setSelectedProject(p);
-      setCreateForm({ name: "", client: "" });
-      setMsg({ type: "ok", text: "Proyecto creado." });
-    } catch (e) {
-      setMsg({ type: "err", text: e.message });
-    } finally {
-      setCreating(false);
-    }
-  }
-
-  function handleRoomChange(key, delta) {
-    setRooms((prev) => {
-      const cfg = ROOM_CONFIG.find((r) => r.key === key);
-      if (!cfg) return prev;
-
-      const next = { ...prev };
-      const current = next[key] ?? 0;
-      let value = current + delta;
-
-      if (value < 0) value = 0;
-      if (value > 10) value = 10; // límite razonable
-
-      next[key] = value;
-
-      if (cfg.basic && value === 0) {
-        setRoomWarning(
-          `Advertencia: dejar en 0 la ${cfg.label.toLowerCase()} es poco habitual para un plano.`
-        );
-      } else if (cfg.basic && value >= 1) {
-        const allBasicsOk = ROOM_CONFIG.filter((r) => r.basic).every((r) => {
-          if (r.key === key) return value >= 1;
-          return (prev[r.key] ?? 0) >= 1;
-        });
-        if (allBasicsOk) setRoomWarning("");
-      }
-
-      return next;
-    });
-  }
-
-  function handleDistributionChange(file) {
-    if (!file) {
-      setDistributionFile(null);
-      setDistributionPreview(null);
-      return;
-    }
-
-    setDistributionFile(file);
-    setDistributionPreview(URL.createObjectURL(file));
-
-    if (file.type !== "image/png") {
-      setMsg({ type: "err", text: "La distribución debe ser un PNG." });
-      return;
-    }
-
-    if (!selectedProject) {
-      setMsg({
-        type: "err",
-        text: "Primero selecciona o crea un proyecto antes de subir la distribución.",
-      });
-      return;
-    }
-
-    if (m2Invalid || Number.isNaN(floorsInt)) {
-      setMsg({
-        type: "err",
-        text: "Revisa los metros cuadrados y la cantidad de pisos antes de generar.",
-      });
-      return;
-    }
-
-    // Si no eligieron entrada, asumimos un punto frontal por defecto
-    if (!entranceIndex) {
-      setEntranceIndex(2);
-    }
-  }
-
-  async function handleGenerate(e, options = {}) {
-    e?.preventDefault?.();
-    setMsg(null);
-    setGenResult(null);
-    setCurrentSvg("");
-    setPreviewUrl(null);
-
-    const file = options.file || distributionFile;
-
-    try {
-      if (!selectedProject) {
-        throw new Error("Primero selecciona o crea un proyecto.");
-      }
-      if (!file) {
-        throw new Error("Selecciona una imagen PNG de distribución.");
-      }
-      if (file.type !== "image/png") {
-        throw new Error("La distribución debe ser un archivo PNG válido.");
-      }
-      if (m2Invalid) {
-        throw new Error("El área debe estar entre 30 y 250 m².");
-      }
-      if (floorsInvalid) {
-        throw new Error("La cantidad de pisos debe ser 1 o 2.");
-      }
-      if (!entranceIndex) {
-        throw new Error("Selecciona el punto de entrada principal (1–12).");
-      }
-
-      setSubmitting(true);
-
-      // 1) Subir PNG de distribución
-      const asset = await uploadDistributionPng({
-        file,
-        project_id: selectedProject.id,
-      });
-
-      // 2) Llamar a generación con parámetros extendidos
-      const params = {
-        area_m2: size,
-        floors: floorsInt,
-        entrance_index: entranceIndex,
-        rooms: ROOM_CONFIG.map((cfg) => ({
-          key: cfg.key,
-          label: cfg.label,
-          code: cfg.code,
-          count: rooms[cfg.key] ?? 0,
-        })),
-      };
-
-      const description =
-        "Generar plano automático a partir de la distribución y los parámetros seleccionados. " +
-        (extraInstructions ? `Instrucciones extra: ${extraInstructions}` : "");
-
-      const data = await requestPlanGeneration({
-        project_id: selectedProject.id,
-        text: description,
-        params,
-        distribution_asset_id: asset.id,
-      });
-
-      if (data?.ok) {
-        const payload = {
-          ...data,
-          svg_url: data.svg_url ? absUrl(data.svg_url) : null,
-          image_url: data.image_url ? absUrl(data.image_url) : null,
-        };
-        setGenResult(payload);
-
-        if (payload.svg_asset_id) {
-          setActiveAssetId(payload.svg_asset_id);
-        }
-
-        setMsg({
-          type: "ok",
-          text: payload.svg_url
-            ? "Plano generado correctamente."
-            : "Generación encolada correctamente.",
-        });
-
-        await fetchProjectAssets(selectedProject.id);
-      } else {
-        throw new Error(data?.error || "No se pudo generar el plano");
-      }
-    } catch (err) {
-      const httpStatus = err?.response?.status;
-      const backendMsg = err?.response?.data?.error;
-      let pretty = backendMsg || err.message || "Error al generar";
-      if (httpStatus === 402)
-        pretty = "Se alcanzó el límite de facturación del proveedor.";
-      if (httpStatus === 429)
-        pretty = "Se excedió el límite de velocidad. Intenta más tarde.";
-      setMsg({ type: "err", text: pretty });
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
   function openEditorWithCurrent() {
     if (!selectedProject || !currentSvg) return;
     navigate(`/projects/${selectedProject.id}/editor`, {
@@ -579,60 +357,6 @@ export default function Workspace({ user, onLogout, logo }) {
     } catch (e) {
       setCurrentSvg("");
       setMsg({ type: "err", text: e.message });
-    }
-  }
-
-  // Importar PNG (vectorizar a SVG)
-  async function handlePngImport(event) {
-    const file = event.target.files?.[0];
-    if (!file || !selectedProject) return;
-
-    if (!file.name.toLowerCase().endsWith(".png")) {
-      setMsg({ type: "err", text: "El archivo debe ser de tipo PNG." });
-      return;
-    }
-
-    setMsg(null);
-    setIsImporting(true);
-
-    const formData = new FormData();
-    formData.append("project_id", selectedProject.id);
-    formData.append("plan_image", file);
-
-    const csrfToken = getCsrfToken();
-    if (!csrfToken) {
-      setMsg({
-        type: "err",
-        text: "No se pudo encontrar el token de seguridad. Refresca la página.",
-      });
-      setIsImporting(false);
-      return;
-    }
-
-    try {
-      const response = await fetch("/api/generation/import/", {
-        method: "POST",
-        credentials: "include",
-        headers: {
-          "X-CSRFToken": csrfToken,
-        },
-        body: formData,
-      });
-
-      const result = await response.json();
-      if (!response.ok || !result.ok) {
-        throw new Error(result.error || `Error HTTP ${response.status}`);
-      }
-      setMsg({ type: "ok", text: "Plano importado y vectorizado con éxito." });
-      await fetchProjectAssets(selectedProject.id);
-    } catch (err) {
-      setMsg({
-        type: "err",
-        text: err.message || "Ocurrió un error al importar.",
-      });
-    } finally {
-      setIsImporting(false);
-      event.target.value = null;
     }
   }
 
@@ -726,70 +450,48 @@ export default function Workspace({ user, onLogout, logo }) {
   }
 
   // === Render ================================================================
+  const transformStyle = {
+    transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+  };
+
   return (
     <div className="ws">
-      {/* Header */}
-      <header className="ws-header">
-        <div className="ws-header-left">
-          {logo && <img src={logo} alt="PlanIA" className="ws-logo" />}
-          <div className="ws-header-title">
-            <h1>PlanIA Studio</h1>
-            <p>Genera, edita y exporta planos arquitectónicos asistidos por IA.</p>
-          </div>
-        </div>
-        <div className="ws-header-right">
-          <button
-            className="ws-pill"
-            type="button"
-            onClick={() => setSidebarCollapsed((c) => !c)}
-          >
-            {sidebarCollapsed ? "Mostrar proyectos" : "Ocultar proyectos"}
-          </button>
-          <div className={`ws-user-menu ${userMenuOpen ? "open" : ""}`}>
+      {/* Header consistente con configuración */}
+      <AppHeader
+        user={user}
+        onLogout={onLogout}
+        logo={logo}
+        subtitle="Visualiza, edita y exporta tus planos arquitectónicos"
+        actions={
+          <>
             <button
-              className="ws-user-btn"
-              onClick={() => setUserMenuOpen(!userMenuOpen)}
-              onBlur={() => setTimeout(() => setUserMenuOpen(false), 200)}
+              className="ws-pill"
+              type="button"
+              onClick={() => navigate("/")}
+              title="Volver a la pantalla de inicio"
             >
-              {user.username}
+              🏠 Inicio
             </button>
-            <div className="ws-user-dd">
-              <div className="ws-user-item">{user.email || "sin email"}</div>
-              <button
-                className="ws-user-item"
-                onClick={() => { setShowProfileModal(true); setUserMenuOpen(false); }}
-              >
-                Perfil
-              </button>
-              <button className="ws-user-item danger" onClick={onLogout}>
-                Cerrar sesión
-              </button>
-            </div>
-          </div>
-        </div>
-      </header>
-
-      {showProfileModal && (
-        <ProfileModal
-          user={user}
-          onClose={() => setShowProfileModal(false)}
-          onChangePassword={changePassword}
-        />
-      )}
+            <button
+              className="ws-pill"
+              type="button"
+              onClick={() => setSidebarCollapsed((c) => !c)}
+              title={sidebarCollapsed ? "Mostrar panel de proyectos y planos" : "Ocultar panel lateral para más espacio"}
+            >
+              {sidebarCollapsed ? "📂 Proyectos" : "◀ Ocultar"}
+            </button>
+          </>
+        }
+      />
 
       {/* Body */}
-      <div
-        className={`ws-body ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}
-      >
+      <div className={`ws-body ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
         <SidebarProjects
           projects={projects}
           loading={projLoading}
           selectedProject={selectedProject}
           onSelectProject={setSelectedProject}
-          createForm={createForm}
-          setCreateForm={setCreateForm}
-          onCreateProject={handleCreateProject}
-          creating={creating}
+          onNewProject={() => navigate("/")}
           assets={assets}
           assetsLoading={assetsLoading}
           activeAssetId={activeAssetId}
@@ -804,30 +506,66 @@ export default function Workspace({ user, onLogout, logo }) {
                 <div className="result-head">
                   <h4>
                     {selectedProject
-                      ? `Plano del proyecto: ${selectedProject.name}`
+                      ? `📐 ${selectedProject.name}`
                       : "Vista previa del plano"}
                   </h4>
                   {selectedProject?.client && (
                     <span className="result-tag">
-                      Cliente: {selectedProject.client}
+                      👤 {selectedProject.client}
                     </span>
                   )}
                 </div>
 
-                {currentSvg ? (
-                  <div
-                    className="svg-inline"
-                    dangerouslySetInnerHTML={{ __html: currentSvg }}
-                  />
-                ) : (
-                  <div className="svg-inline">
-                    <img
-                      src={previewUrl}
-                      alt="Plano generado"
-                      className="img-preview"
+                <div
+                  className={`ws-canvas ${dragRef.current ? "dragging" : ""}`}
+                  ref={canvasRef}
+                  onMouseDown={onCanvasMouseDown}
+                  onMouseMove={onCanvasMouseMove}
+                  onMouseUp={endDrag}
+                  onMouseLeave={endDrag}
+                  onDoubleClick={resetView}
+                  title="Arrastra para mover · rueda para zoom · doble clic para reiniciar"
+                >
+                  {currentSvg ? (
+                    <div
+                      className="ws-canvas-inner"
+                      style={transformStyle}
+                      dangerouslySetInnerHTML={{ __html: currentSvg }}
                     />
+                  ) : (
+                    <div className="ws-canvas-inner" style={transformStyle}>
+                      <img src={previewUrl} alt="Plano generado" />
+                    </div>
+                  )}
+
+                  <div className="ws-zoom-controls">
+                    <button
+                      type="button"
+                      className="ws-zoom-btn"
+                      onClick={() => setZoom((z) => clampZoom(z * 0.89))}
+                      title="Alejar"
+                    >
+                      −
+                    </button>
+                    <span className="ws-zoom-level">{Math.round(zoom * 100)}%</span>
+                    <button
+                      type="button"
+                      className="ws-zoom-btn"
+                      onClick={() => setZoom((z) => clampZoom(z * 1.12))}
+                      title="Acercar"
+                    >
+                      +
+                    </button>
+                    <button
+                      type="button"
+                      className="ws-zoom-btn"
+                      onClick={resetView}
+                      title="Reiniciar vista"
+                    >
+                      ⤢
+                    </button>
                   </div>
-                )}
+                </div>
 
                 <div className="actions">
                   {previewUrl &&
@@ -850,234 +588,72 @@ export default function Workspace({ user, onLogout, logo }) {
                 </div>
               </div>
             ) : (
-              <div className="ws-hint ws-hint-large">
-                Selecciona un plano SVG en la barra lateral o genera uno nuevo
-                usando los parámetros de la derecha.
+              <div className="ws-empty-state">
+                <div className="ws-empty-icon">🏠</div>
+                <h3 className="ws-empty-title">Sin plano seleccionado</h3>
+                <p className="ws-empty-desc">
+                  Selecciona un plano de este proyecto en la barra lateral para visualizarlo,
+                  o crea uno nuevo desde la pantalla de inicio.
+                </p>
+                <ol className="ws-empty-steps">
+                  <li><span className="ws-step-num">1</span> Selecciona un proyecto</li>
+                  <li><span className="ws-step-num">2</span> Elige un plano de la lista</li>
+                  <li><span className="ws-step-num">3</span> Visualízalo (zoom y paneo)</li>
+                  <li><span className="ws-step-num">4</span> Edítalo o expórtalo a DXF</li>
+                </ol>
               </div>
             )}
           </div>
 
           {msg && (
             <div className={`ws-alert ${msg.type === "err" ? "err" : "ok"}`}>
+              <span className="ws-alert-icon">{msg.type === "err" ? "❌" : "✅"}</span>
               {msg.text}
             </div>
           )}
         </section>
-
-        {/* Panel derecho: Parámetros */}
-        <aside className="ws-right">
-          <h3>Parámetros de generación</h3>
-
-          <label className="ws-lab">
-            Metros cuadrados (m²) <small>(máx. 250)</small>
-          </label>
-          <input
-            className={`ws-input ${m2Invalid ? "invalid" : ""}`}
-            type="number"
-            min="50"
-            max="250"
-            step="1"
-            value={m2}
-            onChange={(e) => setM2(e.target.value)}
-            placeholder="100"
-          />
-          {m2Invalid && (
-            <div className="ws-hint err">Ingresa un valor entre 10 y 1000.</div>
-          )}
-
-          <label className="ws-lab">Pisos</label>
-          <select
-            className="ws-input"
-            value={floors}
-            onChange={(e) => setFloors(e.target.value)}
-          >
-            <option value="1">1 piso</option>
-            <option value="2">2 pisos</option>
-
-          </select>
-
-          <label className="ws-lab">Instrucciones extra</label>
-          <textarea
-            className="ws-input"
-            rows={3}
-            placeholder="Ej: Quiero una cocina grande, estilo moderno..."
-            value={extraInstructions}
-            onChange={(e) => setExtraInstructions(e.target.value)}
-          />
-
-          <label className="ws-lab">Cargar distribución (PNG)</label>
-          <input
-            className="ws-input file"
-            type="file"
-            accept="image/png"
-            onChange={(e) =>
-              handleDistributionChange(e.target.files?.[0] || null)
-            }
-          />
-          {distributionFile && distributionFile.type !== "image/png" && (
-            <div className="ws-hint err">Debe ser un archivo PNG.</div>
-          )}
-
-          {/* Selector de entrada principal */}
-          <label className="ws-lab" style={{ marginTop: 10 }}>
-            Entrada principal (12 puntos)
-          </label>
-          <div className="ws-entrance">
-            <div
-              className="ws-entrance-grid"
-              style={
-                distributionPreview
-                  ? { backgroundImage: `url(${distributionPreview})` }
-                  : {}
-              }
-            >
-              {!distributionPreview && <div className="ws-entrance-rect" />}
-              {Array.from({ length: 12 }).map((_, idx) => {
-                const point = idx + 1;
-                return (
-                  <button
-                    key={point}
-                    type="button"
-                    className={[
-                      "ws-entrance-point",
-                      `ws-entrance-point-${point}`,
-                      entranceIndex === point ? "active" : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" ")}
-                    onClick={() => setEntranceIndex(point)}
-                  >
-                    {point}
-                  </button>
-                );
-              })}
-            </div>
-            <div className="ws-hint">
-              {entranceIndex
-                ? `Entrada principal seleccionada: punto ${entranceIndex}.`
-                : "Haz clic en uno de los 12 puntos para indicar dónde está la puerta principal."}
-            </div>
-          </div>
-
-          {/* Habitaciones */}
-          <div className="ws-rooms-section">
-            <label className="ws-lab">Habitaciones</label>
-            <div className="ws-rooms-grid">
-              {ROOM_CONFIG.map((cfg) => (
-                <div key={cfg.key} className="ws-room-row">
-                  <span className="ws-room-name">
-                    {cfg.label}
-                    {cfg.basic && <span className="ws-room-chip">básica</span>}
-                  </span>
-                  <div className="ws-room-counter">
-                    <button
-                      type="button"
-                      onClick={() => handleRoomChange(cfg.key, -1)}
-                    >
-                      −
-                    </button>
-                    <span>{rooms[cfg.key] ?? 0}</span>
-                    <button
-                      type="button"
-                      onClick={() => handleRoomChange(cfg.key, 1)}
-                    >
-                      +
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-            {roomWarning && (
-              <div className="ws-room-warning">{roomWarning}</div>
-            )}
-          </div>
-
-          <button
-            className="ws-primary ws-primary-full"
-            disabled={!canGenerate || submitting}
-            onClick={handleGenerate}
-          >
-            {submitting ? "Generando plano…" : "Generar plano con IA"}
-          </button>
-
-          <div className="ws-help-box">
-            <p>
-              <strong>Tips:</strong>
-            </p>
-            <ul>
-              <li>
-                Sube una distribución en PNG que represente el contorno del
-                lote.
-              </li>
-              <li>Marca la entrada principal en uno de los 12 puntos.</li>
-              <li>Ajusta la cantidad de habitaciones según el programa.</li>
-            </ul>
-          </div>
-        </aside>
       </div>
 
       {/* Bottom bar */}
       <footer className="ws-bottom">
         <button
           className="ws-bottom-btn"
-          disabled={!selectedProject || isImporting || exportingDxf}
-          onClick={() => importFileRef.current?.click()}
-          title="Importar un archivo PNG para vectorizar a SVG"
+          disabled={!canEdit || exportingDxf}
+          onClick={openEditorWithCurrent}
+          title={
+            canEdit
+              ? "Abrir editor SVG con el plano actual"
+              : "Selecciona un plano SVG para editar"
+          }
         >
-          {isImporting ? "Importando…" : "⬆️ Importar plano (PNG)"}
+          <span className="ws-bottom-btn-label">✏️ Editar plano</span>
+          <span className="ws-bottom-btn-desc">Abrir editor SVG interactivo</span>
         </button>
 
-        <div className="ws-bottom-right-group">
-          <button
-            className="ws-bottom-btn"
-            disabled={!canEdit || exportingDxf || isImporting}
-            onClick={openEditorWithCurrent}
-            title={
-              canEdit
-                ? "Abrir editor SVG con el plano actual"
-                : "Genera o selecciona un SVG para editar"
-            }
-          >
-            ✏️ Editar plano
-          </button>
-
-          <button
-            className="ws-bottom-btn"
-            disabled={
-              !selectedProject || !activeAssetId || exportingDxf || isImporting
-            }
-            onClick={handleExportDXF}
-            title={
-              !selectedProject
-                ? "Selecciona un proyecto primero"
-                : !activeAssetId
-                  ? "Selecciona un plano SVG desde la barra lateral"
-                  : "Exportar el plano seleccionado a DXF"
-            }
-          >
-            {exportingDxf ? "Exportando…" : "⬇️ Exportar a DXF"}
-          </button>
-        </div>
-
-        <input
-          ref={importFileRef}
-          type="file"
-          accept="image/png"
-          onChange={handlePngImport}
-          hidden
-        />
+        <button
+          className="ws-bottom-btn"
+          disabled={!selectedProject || !activeAssetId || exportingDxf}
+          onClick={handleExportDXF}
+          title={
+            !selectedProject
+              ? "Selecciona un proyecto primero"
+              : !activeAssetId
+                ? "Selecciona un plano SVG desde la barra lateral"
+                : "Exportar el plano seleccionado a DXF"
+          }
+        >
+          <span className="ws-bottom-btn-label">{exportingDxf ? "⏳ Exportando…" : "⬇️ Exportar DXF"}</span>
+          <span className="ws-bottom-btn-desc">Descargar para AutoCAD</span>
+        </button>
       </footer>
 
-      {(submitting || isImporting || exportingDxf) && (
+      {exportingDxf && (
         <div className="overlay">
-          <div className="spinner" />
-          <div className="msg">
-            {submitting
-              ? "Generando plano…"
-              : isImporting
-                ? "Vectorizando plano…"
-                : "Exportando DXF…"}
+          <div className="ws-loader">
+            <div className="ws-loader-box"></div>
+            <div className="ws-loader-line"></div>
           </div>
+          <div className="msg">Exportando modelo DXF…</div>
         </div>
       )}
     </div>

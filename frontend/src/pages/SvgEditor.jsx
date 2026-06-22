@@ -81,6 +81,53 @@ const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 const snap = (v, step) => Math.round(v / step) * step;
 const distance = (p1, p2) => Math.sqrt((p1.x - p2.x) ** 2 + (p1.y - p2.y) ** 2);
 
+// =================== Mediciones Arquitectónicas ===================
+// Convención: 1 unidad SVG = 1 cm
+const CM_PER_M = 100;
+const pxToM = (v) => (v / CM_PER_M).toFixed(2);
+const segmentLength = (x1, y1, x2, y2) => Math.sqrt((x2 - x1) ** 2 + (y2 - y1) ** 2);
+const segmentLengthM = (x1, y1, x2, y2) => pxToM(segmentLength(x1, y1, x2, y2));
+
+function wallTotalLength(points) {
+  let total = 0;
+  for (let i = 0; i < points.length - 2; i += 2) {
+    total += segmentLength(points[i], points[i + 1], points[i + 2], points[i + 3]);
+  }
+  return total;
+}
+
+function polygonArea(points) {
+  // Shoelace formula — returns area in cm², convert display to m²
+  let area = 0;
+  const n = points.length / 2;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    area += points[i * 2] * points[j * 2 + 1];
+    area -= points[j * 2] * points[i * 2 + 1];
+  }
+  return Math.abs(area) / 2;
+}
+
+const polygonAreaM2 = (points) => (polygonArea(points) / (CM_PER_M * CM_PER_M)).toFixed(2);
+
+// Dimension label positioning for a wall segment
+function dimLabelPos(x1, y1, x2, y2, offset = 12) {
+  const mx = (x1 + x2) / 2;
+  const my = (y1 + y2) / 2;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.sqrt(dx * dx + dy * dy);
+  if (len === 0) return { x: mx, y: my, angle: 0 };
+  // Perpendicular offset
+  const nx = -dy / len * offset;
+  const ny = dx / len * offset;
+  // Angle in degrees
+  let angle = Math.atan2(dy, dx) * (180 / Math.PI);
+  // Keep text readable (not upside down)
+  if (angle > 90 || angle < -90) angle += 180;
+  return { x: mx + nx, y: my + ny, angle };
+}
+
 function useKeyDown(handler) {
   useEffect(() => {
     const fn = (e) => handler(e);
@@ -96,7 +143,7 @@ const TOOLS = {
   FLOOR: "floor",
   DOOR: "door",
   WINDOW: "window",
-  FURNITURE: "furniture",
+  STAIRS: "stairs",
   ERASE: "erase",
 };
 
@@ -109,6 +156,28 @@ const DEFAULTS = {
   windowHeight: 100,
   snapDistance: 20,
 };
+
+// Colores consistentes con el modelo (backend/plans/plania_ml)
+const DOOR_COLOR = "#b15928";   // café (Puerta)
+const WINDOW_COLOR = "#8dd3c7"; // verde agua (Ventana)
+const STAIR_FILL = "#c2a878";   // madera clara (Escalera)
+const STAIR_LINE = "#7a5c2e";   // madera oscura
+
+// Categorías de habitación con su etiqueta ES y color, idénticas a las que
+// genera plania_ml (ARCH_ROOM_COLORS / SUBTYPE_TO_ES en export_predictions.py).
+const ROOM_CATEGORIES = [
+  { subtype: "Kitchen", es: "Cocina", color: "#8dd3c7" },
+  { subtype: "LivingRoom", es: "Sala de Estar", color: "#fdb462" },
+  { subtype: "Bedroom", es: "Dormitorio", color: "#fccde5" },
+  { subtype: "Bath", es: "Baño", color: "#80b1d3" },
+  { subtype: "Entry", es: "Entrada", color: "#b3de69" },
+  { subtype: "Storage", es: "Almacén", color: "#d9d9d9" },
+  { subtype: "Garage", es: "Garaje", color: "#bc80bd" },
+  { subtype: "Outdoor", es: "Exterior", color: "#ccebc5" },
+  { subtype: "Undefined", es: "Indefinido", color: "#9e9e9e" },
+];
+// Subtipo a partir de una clase CSS "Space Bedroom" -> "Bedroom"
+const subtypeFromClass = (cls) => (cls || "").replace("Space", "").trim();
 
 // =================== Editor Principal ===================
 export default function SvgEditor({ initialSvg, onSave, saving }) {
@@ -225,6 +294,8 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
   const [showRaw, setShowRaw] = useState(false);
   const [rawScale, setRawScale] = useState(1);
   const [rawOpacity, setRawOpacity] = useState(0.3);
+  // Tamaño/viewBox del SVG original (para preservar el formato al guardar)
+  const [svgSize, setSvgSize] = useState({ width: 1600, height: 1000, viewBox: "0 0 1600 1000" });
 
   // Toast
   const [toast, setToast] = useState(null);
@@ -235,6 +306,27 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
     toastTimer.current = setTimeout(() => setToast(null), 3000);
   };
   useEffect(() => () => toastTimer.current && clearTimeout(toastTimer.current), []);
+
+  // Welcome overlay
+  const [showWelcome, setShowWelcome] = useState(true);
+
+  // Cursor coordinates for status display
+  const [cursorCoords, setCursorCoords] = useState({ x: 0, y: 0 });
+
+  // Mouse position in SVG coords for live preview
+  const [mousePos, setMousePos] = useState({ x: 0, y: 0 });
+
+  // Active tool status messages
+  const toolStatusMap = {
+    [TOOLS.SELECT]: "Seleccionar — Clic para elegir, arrastra para mover",
+    [TOOLS.PAN]: "Pan — Arrastra para mover la vista",
+    [TOOLS.WALL]: "Muro — Clic para agregar puntos, doble-clic para terminar",
+    [TOOLS.FLOOR]: "Suelo — Clic para agregar vértices, doble-clic para cerrar polígono",
+    [TOOLS.DOOR]: "Puerta — Clic en el canvas para colocar",
+    [TOOLS.WINDOW]: "Ventana — Clic en el canvas para colocar",
+    [TOOLS.STAIRS]: "Escalera — Clic en el canvas para colocar",
+    [TOOLS.ERASE]: "Borrar — Clic sobre un elemento para eliminarlo",
+  };
 
   // Cargar SVG inicial
   useEffect(() => {
@@ -303,7 +395,7 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
     if (selected.kind === "furn") return findFn(furn);
     if (selected.kind === "generic") return findFn(genericElements);
     return null;
-  }, [selected, walls, openings, furn, genericElements]);
+  }, [selected, walls, floors, openings, furn, genericElements]);
 
   // Atajos de teclado
   useKeyDown((e) => {
@@ -334,7 +426,7 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
     if (e.key.toLowerCase() === "w") setTool(TOOLS.WALL);
     if (e.key.toLowerCase() === "d") setTool(TOOLS.DOOR);
     if (e.key.toLowerCase() === "v") setTool(TOOLS.WINDOW);
-    if (e.key.toLowerCase() === "m") setTool(TOOLS.FURNITURE);
+    if (e.key.toLowerCase() === "t") setTool(TOOLS.STAIRS);
     if (e.key.toLowerCase() === "e") setTool(TOOLS.ERASE);
     if (e.key === " ") setIsPanning(true);
     if (e.key.toLowerCase() === "h") setPropsSideOpen((p) => !p);
@@ -486,6 +578,7 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
       initialY: safeNumber(el.y),
       initialTransformX: safeNumber(el.transform_x),
       initialTransformY: safeNumber(el.transform_y),
+      initialPoints: el.points ? [...el.points] : null,
     };
     setSelected({ kind, id });
     setTransformMode("move");
@@ -548,6 +641,36 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
     setTransformMode("rotate");
   };
 
+  // Arrastrar un vértice de un suelo/escalera para redimensionarlo o reformarlo
+  const startFloorVertexDrag = (floorId, vertexIdx, e) => {
+    if (tool !== TOOLS.SELECT) return;
+    e.stopPropagation();
+    saveHistory();
+    const startP = svgPoint(e);
+    const floor = floors.find((f) => f.id === floorId);
+    if (!floor) return;
+    const origX = floor.points[vertexIdx];
+    const origY = floor.points[vertexIdx + 1];
+    const onMove = (ev) => {
+      const pt = svgPoint(ev);
+      const dx = pt.x - startP.x;
+      const dy = pt.y - startP.y;
+      setFloors((arr) => arr.map((fl) => {
+        if (fl.id !== floorId) return fl;
+        const newPts = [...fl.points];
+        newPts[vertexIdx] = snap(origX + dx, gridSize);
+        newPts[vertexIdx + 1] = snap(origY + dy, gridSize);
+        return { ...fl, points: newPts };
+      }));
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
   const onMouseDown = (e) => {
     // Si el clic es en un elemento interactivo, dejamos que su propio onMouseDown lo maneje
     if (e.target.closest('[data-interactive="true"]')) return;
@@ -603,6 +726,26 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
       return;
     }
 
+    // Escaleras: bloque rectangular con la misma clase/categoría del modelo
+    if (tool === TOOLS.STAIRS) {
+      const sw = 200, sh = 120;
+      const x0 = snap(p.x - sw / 2, gridSize);
+      const y0 = snap(p.y - sh / 2, gridSize);
+      const item = {
+        id: UID(),
+        type: "stairs",
+        points: [x0, y0, x0 + sw, y0, x0 + sw, y0 + sh, x0, y0 + sh],
+        label: "Escalera",
+        color: STAIR_FILL,
+        className: "Stairs Standard",
+      };
+      saveHistory();
+      setFloors((arr) => [...arr, item]);
+      setSelected({ kind: "floor", id: item.id });
+      setTool(TOOLS.SELECT);
+      return;
+    }
+
     // Colocables
     const placeableTools = {
       [TOOLS.DOOR]: () => ({
@@ -614,7 +757,7 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
         h: DEFAULTS.doorWidth / 2,
         rot: 0,
         swing: DEFAULTS.doorSwing,
-        className: "",
+        className: "Door Single",
       }),
       [TOOLS.WINDOW]: () => ({
         id: UID(),
@@ -624,28 +767,16 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
         w: DEFAULTS.windowWidth,
         h: DEFAULTS.windowHeight / 10,
         rot: 0,
-        className: "",
-      }),
-      [TOOLS.FURNITURE]: () => ({
-        id: UID(),
-        kind: "bed",
-        x: p.x,
-        y: p.y,
-        w: 200,
-        h: 160,
-        rot: 0,
-        className: "",
+        className: "Window Fixed",
       }),
     };
     if (placeableTools[tool]) {
       const item = placeableTools[tool]();
       item.x = snap(item.x, gridSize);
       item.y = snap(item.y, gridSize);
-      const targetArray = tool === TOOLS.FURNITURE ? setFurn : setOpenings;
-      const kind = tool === TOOLS.FURNITURE ? "furn" : "opening";
       saveHistory();
-      targetArray((arr) => [...arr, item]);
-      setSelected({ kind, id: item.id });
+      setOpenings((arr) => [...arr, item]);
+      setSelected({ kind: "opening", id: item.id });
       setTool(TOOLS.SELECT);
     }
 
@@ -681,7 +812,7 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
       const { type, kind, id } = transformState.current;
 
       if (type === "move") {
-        const { initialX, initialY, initialTransformX, initialTransformY } = transformState.current;
+        const { initialX, initialY, initialTransformX, initialTransformY, initialPoints } = transformState.current;
 
         const updater = (item) => {
           if (item.id !== id) return item;
@@ -702,12 +833,16 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
               transform: `translate(${newX}, ${newY})`,
             };
           }
+          if (kind === "floor" && initialPoints) {
+            return { ...item, points: initialPoints.map((v, i) => (i % 2 === 0 ? v + dx : v + dy)) };
+          }
           return item;
         };
 
         if (kind === "opening") setOpenings((arr) => arr.map(updater));
         if (kind === "furn") setFurn((arr) => arr.map(updater));
         if (kind === "generic") setGenericElements((arr) => arr.map(updater));
+        if (kind === "floor") setFloors((arr) => arr.map(updater));
       } else if (type === "scale") {
         const { handle, initialWidth, initialHeight, initialX, initialY } = transformState.current;
 
@@ -797,7 +932,7 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
       const dx = p.x - transformState.current.startPoint.x;
       const dy = p.y - transformState.current.startPoint.y;
 
-      const { type, kind, id, initialX, initialY } = transformState.current;
+      const { type, kind, id, initialX, initialY, initialPoints } = transformState.current;
 
       if (type === "move") {
         const finalUpdater = (item) => {
@@ -809,11 +944,15 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
               y: snap(initialY + dy, gridSize),
             };
           }
+          if (kind === "floor" && initialPoints) {
+            return { ...item, points: initialPoints.map((v, i) => snap(i % 2 === 0 ? v + dx : v + dy, gridSize)) };
+          }
           return item;
         };
 
         if (kind === "opening") setOpenings((arr) => arr.map(finalUpdater));
         if (kind === "furn") setFurn((arr) => arr.map(finalUpdater));
+        if (kind === "floor") setFloors((arr) => arr.map(finalUpdater));
       }
     }
 
@@ -858,104 +997,339 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
       const parser = new DOMParser();
       let doc = parser.parseFromString(svgText, "image/svg+xml");
       if (doc.querySelector("parsererror")) {
-        showToast("SVG inválido");
+        showToast("SVG invalido");
         return;
       }
 
       doc = sanitizeSvgDocument(doc);
+
+      // Capturar tamaño/viewBox original para preservar el formato al guardar.
+      const rootEl = doc.documentElement;
+      const vbAttr = rootEl.getAttribute("viewBox");
+      let rootW = parseFloat(rootEl.getAttribute("width")) || 0;
+      let rootH = parseFloat(rootEl.getAttribute("height")) || 0;
+      if ((!rootW || !rootH) && vbAttr) {
+        const vbp = vbAttr.split(/[\s,]+/).map(Number);
+        if (vbp.length === 4) { rootW = rootW || vbp[2]; rootH = rootH || vbp[3]; }
+      }
+      rootW = rootW || 1600;
+      rootH = rootH || 1000;
+      const viewBox = vbAttr || `0 0 ${rootW} ${rootH}`;
+      setSvgSize({ width: rootW, height: rootH, viewBox });
+
+      // ¿Es un SVG exportado por este editor? (tiene grupos data-kind).
+      // En ese caso NO mostramos la "capa base" para evitar ver elementos
+      // duplicados bajo el modelo editable.
+      const isEditorDoc = !!doc.querySelector("[data-kind]");
+
       const prefix = `imp${UID()}`;
       const { defs, inner } = namespaceAndSerialize(doc, prefix);
       setRawSvgDefs(defs);
       setRawSvgInner(inner);
-      setShowRaw(true);
+      setShowRaw(!isEditorDoc);
 
-      // Limpiamos el estado anterior
-      setWalls([]);
-      setFloors([]);
-      setOpenings([]);
-      setFurn([]);
-      setGenericElements([]);
+      // Parser numerico seguro
+      const asNum = (v) => {
+        const num = parseFloat(v);
+        return isNaN(num) ? 0 : num;
+      };
 
+      // Extraer puntos de un polygon points="x1,y1 x2,y2 ..."
+      const parsePolygonPoints = (el) => {
+        const raw = (el.getAttribute("points") || "").trim();
+        if (!raw) return [];
+        return raw.split(/\s+/).map((p) => p.split(",").map(asNum)).flat();
+      };
+
+      // Calcular bbox de un muro polygon -> polyline centerline
+      const wallPolygonToCenterline = (points) => {
+        if (points.length < 8) return { points, thickness: DEFAULTS.wallThickness };
+        // Un muro rectangular: 4 vertices -> determinar eje largo y thickness
+        const xs = points.filter((_, i) => i % 2 === 0);
+        const ys = points.filter((_, i) => i % 2 === 1);
+        const minX = Math.min(...xs), maxX = Math.max(...xs);
+        const minY = Math.min(...ys), maxY = Math.max(...ys);
+        const w = maxX - minX;
+        const h = maxY - minY;
+        if (w >= h) {
+          // Muro horizontal -> centerline de izq a der
+          const cy = (minY + maxY) / 2;
+          return { points: [minX, cy, maxX, cy], thickness: Math.max(h, 3) };
+        } else {
+          // Muro vertical -> centerline de arriba a abajo
+          const cx = (minX + maxX) / 2;
+          return { points: [cx, minY, cx, maxY], thickness: Math.max(w, 3) };
+        }
+      };
+
+      // IDs de elementos ya parseados (para excluir de genericElements)
+      const parsedIds = new Set();
+
+      // ====================== PARSEAR FORMATO RV (del modelo) ======================
+      const nwalls = [];
+      const nfloors = [];
+      const nopenings = [];
+      const nfurn = [];
+
+      // --- Walls: class="Wall StructuralWall" ---
+      doc.querySelectorAll('g[class*="Wall"]').forEach((g) => {
+        const cls = g.getAttribute("class") || "";
+        if (!cls.includes("Wall")) return;
+        // Ignorar copias estructurales que quedaron dentro de un wrapper genérico
+        if (g.closest('[data-kind="generic"]')) return;
+        // Puede contener Door/Window hijos — esos se parsean aparte
+        const wallPoly = g.querySelector("polygon");
+        if (!wallPoly) return;
+
+        const rawPoints = parsePolygonPoints(wallPoly);
+        if (rawPoints.length < 6) return;
+
+        const { points, thickness } = wallPolygonToCenterline(rawPoints);
+        const wallId = g.getAttribute("id") || UID();
+
+        nwalls.push({
+          id: wallId,
+          points,
+          thickness,
+          className: cls,
+        });
+        parsedIds.add(wallId);
+
+        // Parsear puertas/ventanas hijas dentro del muro
+        g.querySelectorAll('g[class*="Door"]').forEach((doorG) => {
+          const doorPoly = doorG.querySelector("polygon");
+          if (!doorPoly) return;
+          const dpts = parsePolygonPoints(doorPoly);
+          if (dpts.length < 6) return;
+          const dxs = dpts.filter((_, i) => i % 2 === 0);
+          const dys = dpts.filter((_, i) => i % 2 === 1);
+          const dcx = (Math.min(...dxs) + Math.max(...dxs)) / 2;
+          const dcy = (Math.min(...dys) + Math.max(...dys)) / 2;
+          const dw = Math.max(...dxs) - Math.min(...dxs);
+          const dh = Math.max(...dys) - Math.min(...dys);
+          const doorId = doorG.getAttribute("id") || UID();
+          nopenings.push({
+            id: doorId,
+            type: "door",
+            x: dcx,
+            y: dcy,
+            w: Math.max(dw, dh), // Abertura = lado largo
+            h: Math.min(dw, dh) || 10,
+            // Si el polígono es más alto que ancho está sobre un muro vertical
+            // -> rotar 90° para que la puerta siga el eje del muro.
+            rot: dh > dw ? 90 : 0,
+            swing: 90,
+            className: doorG.getAttribute("class") || "Door Single",
+          });
+          parsedIds.add(doorId);
+        });
+
+        g.querySelectorAll('g[class*="Window"]').forEach((winG) => {
+          const winPoly = winG.querySelector("polygon");
+          if (!winPoly) return;
+          const wpts = parsePolygonPoints(winPoly);
+          if (wpts.length < 6) return;
+          const wxs = wpts.filter((_, i) => i % 2 === 0);
+          const wys = wpts.filter((_, i) => i % 2 === 1);
+          const wcx = (Math.min(...wxs) + Math.max(...wxs)) / 2;
+          const wcy = (Math.min(...wys) + Math.max(...wys)) / 2;
+          const ww = Math.max(...wxs) - Math.min(...wxs);
+          const wh = Math.max(...wys) - Math.min(...wys);
+          const winId = winG.getAttribute("id") || UID();
+          nopenings.push({
+            id: winId,
+            type: "window",
+            x: wcx,
+            y: wcy,
+            w: Math.max(ww, wh),
+            h: Math.min(ww, wh) || 8,
+            // Igual que las puertas: orientar según el eje del muro.
+            rot: wh > ww ? 90 : 0,
+            className: winG.getAttribute("class") || "Window Fixed",
+          });
+          parsedIds.add(winId);
+        });
+      });
+
+      // --- Floors/Rooms: class="Space Kitchen", "Space Bedroom", etc. ---
+      // Mapa de subtipos a etiquetas en espanol
+      const subtypeToEs = {
+        Kitchen: "Cocina", LivingRoom: "Sala de Estar", Bedroom: "Dormitorio",
+        Bath: "Bano", Entry: "Entrada", Storage: "Almacen", Garage: "Garaje",
+        Outdoor: "Exterior", Undefined: "No definido", Dining: "Comedor",
+        HallWay: "Pasillo", Closet: "Closet", Lounge: "Salon",
+      };
+
+      doc.querySelectorAll('g[class*="Space"]').forEach((g) => {
+        const cls = g.getAttribute("class") || "";
+        if (!cls.includes("Space")) return;
+        if (g.closest('[data-kind="generic"]')) return;
+        const poly = g.querySelector("polygon");
+        if (!poly) return;
+
+        const rawPoints = parsePolygonPoints(poly);
+        if (rawPoints.length < 6) return;
+
+        // Extraer el subtipo de la clase CSS (ej. "Space Bedroom" -> "Bedroom")
+        const subtype = cls.replace("Space", "").trim();
+
+        // Extraer el label del NameLabel (si existe)
+        const nameText = g.querySelector("text");
+        let label = nameText ? nameText.textContent.trim() : "";
+        // Si no hay label, usar el subtipo en espanol
+        if (!label) label = subtypeToEs[subtype] || subtype;
+
+        const color = poly.getAttribute("fill") || "#eeeeee";
+        const floorId = g.getAttribute("id") || UID();
+
+        nfloors.push({
+          id: floorId,
+          points: rawPoints,
+          label,
+          color,
+          className: cls,
+        });
+        parsedIds.add(floorId);
+
+        // Tambien marcar hijos como parseados
+        const nameG = g.querySelector('g[class="NameLabel"]');
+        if (nameG) {
+          const nid = nameG.getAttribute("id");
+          if (nid) parsedIds.add(nid);
+        }
+      });
+
+      // --- Escaleras: class="Stairs Standard" ---
+      doc.querySelectorAll('g[class*="Stairs"]').forEach((g) => {
+        const cls = g.getAttribute("class") || "";
+        if (!cls.includes("Stairs")) return;
+        if (g.closest('[data-kind="generic"]')) return;
+        const poly = g.querySelector("polygon");
+        if (!poly) return;
+        const rawPoints = parsePolygonPoints(poly);
+        if (rawPoints.length < 6) return;
+        const stairId = g.getAttribute("id") || UID();
+        nfloors.push({
+          id: stairId,
+          type: "stairs",
+          points: rawPoints,
+          label: "Escalera",
+          color: poly.getAttribute("fill") || STAIR_FILL,
+          className: cls,
+        });
+        parsedIds.add(stairId);
+      });
+
+      // --- Fallback: parsear formato propio del editor (data-kind) ---
+      if (nwalls.length === 0) {
+        doc.querySelectorAll("g[data-kind='wall']").forEach((g) => {
+          nwalls.push({
+            id: g.getAttribute("data-id") || UID(),
+            points: (g.getAttribute("data-points") || "").split(",").map(asNum).filter((n) => !isNaN(n)),
+            thickness: asNum(g.getAttribute("data-thickness")) || DEFAULTS.wallThickness,
+            className: g.getAttribute("class") || "",
+          });
+          parsedIds.add(g.getAttribute("id") || "");
+        });
+      }
+
+      if (nfloors.length === 0) {
+        doc.querySelectorAll("g[data-kind='floor']").forEach((g) => {
+          const dtype = g.getAttribute("data-type") || "";
+          nfloors.push({
+            id: g.getAttribute("data-id") || UID(),
+            type: dtype === "stairs" ? "stairs" : undefined,
+            points: (g.getAttribute("data-points") || "").split(",").map(asNum).filter((n) => !isNaN(n)),
+            label: g.getAttribute("data-label") || "",
+            color: g.getAttribute("data-color") || "#eeeeee",
+            className: g.getAttribute("class") || "",
+          });
+          parsedIds.add(g.getAttribute("id") || "");
+        });
+      }
+
+      if (nopenings.length === 0) {
+        doc.querySelectorAll("g[data-kind='opening']").forEach((g) => {
+          nopenings.push({
+            id: g.getAttribute("data-id") || UID(),
+            type: g.getAttribute("data-type") || "door",
+            x: asNum(g.getAttribute("data-x")),
+            y: asNum(g.getAttribute("data-y")),
+            w: asNum(g.getAttribute("data-w")) || 80,
+            h: asNum(g.getAttribute("data-h")) || 10,
+            rot: asNum(g.getAttribute("data-rot")),
+            swing: asNum(g.getAttribute("data-swing")) || 90,
+            className: g.getAttribute("class") || "",
+          });
+          parsedIds.add(g.getAttribute("id") || "");
+        });
+      }
+
+      // ====================== GENERIC ELEMENTS (sin duplicados) ======================
       const newGenericElements = [];
       doc.querySelectorAll("rect, path, circle, ellipse, line, polyline, polygon, g").forEach((el) => {
         if (el.closest("defs")) return;
-
         const id = el.getAttribute("id") || `g-${UID()}`;
         el.setAttribute("id", id);
 
+        // Excluir nodos ya parseados como wall/floor/opening
+        if (parsedIds.has(id)) return;
+        // Excluir cualquier elemento propio del editor (o sus hijos): ya están
+        // representados en el modelo, no deben volver a entrar como genéricos.
+        if (el.hasAttribute && el.hasAttribute("data-kind")) return;
+        if (typeof el.closest === "function" && el.closest("[data-kind]")) return;
+        // Excluir hijos de nodos parseados
+        let parent = el.parentElement;
+        let skip = false;
+        while (parent && parent !== doc.documentElement) {
+          const pid = parent.getAttribute("id");
+          if (pid && parsedIds.has(pid)) { skip = true; break; }
+          parent = parent.parentElement;
+        }
+        if (skip) return;
+
+        // Excluir contenedores y elementos estructurales (ya están en el modelo).
+        const cls = el.getAttribute("class") || "";
+        const STRUCT_CLASSES = ["Model", "Floor", "Floorplan", "Dimensions", "ScaleBar", "NameLabel", "Wall", "Space", "Stairs", "Door", "Window"];
+        if (STRUCT_CLASSES.some(c => cls.includes(c))) return;
+        const eid = el.getAttribute("id") || "";
+        if (["Model", "Floor_", "Floorplan", "WallDimensions", "ScaleBar", "Space_", "Wall_", "Door_", "Window_", "Stairs_"].some(c => eid.includes(c))) return;
+        // Un <g> que CONTIENE elementos estructurales es un contenedor del plano,
+        // no un adorno suelto: no debe entrar como genérico (evita duplicar todo).
+        if (
+          el.tagName && el.tagName.toLowerCase() === "g" &&
+          el.querySelector('[data-kind], [class*="Space"], [class*="Wall"], [class*="Stairs"], [class*="Door"], [class*="Window"], [class*="NameLabel"]')
+        ) return;
+
         let bbox = null;
-        try {
-          bbox = el.getBBox();
-        } catch (e) { }
+        try { bbox = el.getBBox(); } catch (e) { }
 
         newGenericElements.push({
           id,
           kind: "generic",
           tag: el.tagName,
           outerHTML: el.outerHTML,
-          className: el.getAttribute("class") || "",
+          className: cls,
           transform: el.getAttribute("transform") || "",
           transform_x: 0,
           transform_y: 0,
           bbox,
         });
       });
+
+      // Aplicar estado
+      setWalls(nwalls);
+      setFloors(nfloors);
+      setOpenings(nopenings);
+      setFurn(nfurn);
       setGenericElements(newGenericElements);
 
-      // Parser numérico más seguro
-      const asNum = (v) => {
-        const num = parseFloat(v);
-        return isNaN(num) ? 0 : num;
-      };
-
-      let nwalls = [...doc.querySelectorAll("g[data-kind='wall']")].map((g) => ({
-        id: g.getAttribute("data-id") || UID(),
-        points: (g.getAttribute("data-points") || "")
-          .split(",")
-          .map(asNum)
-          .filter((n) => !isNaN(n)),
-        thickness: asNum(g.getAttribute("data-thickness")) || DEFAULTS.wallThickness,
-        className: g.getAttribute("class") || "",
-      }));
-
-      // Si no hay muros en formato propio, intentar extraer de elementos genéricos
-      if (nwalls.length === 0) {
-        const wFromPoly = (el, thickness) => ({
-          id: UID(),
-          points: (el.getAttribute("points") || "")
-            .trim()
-            .split(/\s+/)
-            .map((p) => p.split(",").map(asNum))
-            .flat(),
-          thickness,
-          className: el.getAttribute("class") || "",
-        });
-        const wFromLine = (el, thickness) => ({
-          id: UID(),
-          points: [
-            asNum(el.getAttribute("x1")),
-            asNum(el.getAttribute("y1")),
-            asNum(el.getAttribute("x2")),
-            asNum(el.getAttribute("y2")),
-          ],
-          thickness,
-          className: el.getAttribute("class") || "",
-        });
-
-        const importedWalls = [];
-        doc.querySelectorAll("polyline, line").forEach((el) => {
-          const thickness = asNum(el.getAttribute("stroke-width")) || DEFAULTS.wallThickness;
-          if (el.tagName === "polyline") importedWalls.push(wFromPoly(el, thickness));
-          if (el.tagName === "line") importedWalls.push(wFromLine(el, thickness));
-        });
-        nwalls = importedWalls;
-      }
-
-      setWalls(nwalls);
-      setFloors([]);
-      setOpenings([]);
-      setFurn([]);
-      showToast(`Importados ${nwalls.length} muros y ${newGenericElements.length} elementos.`);
+      const parts = [];
+      if (nwalls.length) parts.push(`${nwalls.length} muros`);
+      if (nfloors.length) parts.push(`${nfloors.length} suelos`);
+      if (nopenings.length) parts.push(`${nopenings.length} aberturas`);
+      if (newGenericElements.length) parts.push(`${newGenericElements.length} otros`);
+      showToast(`Importados: ${parts.join(", ")}`);
 
       if (isInitial) {
         setTimeout(() => centerView(newGenericElements), 100);
@@ -968,7 +1342,7 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
 
   // Import/Export
   const downloadSVG = () => {
-    const svg = buildSVG({ walls, floors, openings, furn, genericElements, gridSize });
+    const svg = buildSVG({ walls, floors, openings, furn, genericElements, gridSize, svgSize, defs: rawSvgDefs });
     if (onSave) {
       onSave(svg);
     } else {
@@ -1008,28 +1382,130 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
     const centerX = (svg.clientWidth / 2 - pan.x) / zoom;
     const centerY = (svg.clientHeight / 2 - pan.y) / zoom;
 
+    if (kind === "stairs") {
+      const sw = 200, sh = 120;
+      const x0 = snap(centerX - sw / 2, gridSize);
+      const y0 = snap(centerY - sh / 2, gridSize);
+      const item = {
+        id: UID(),
+        type: "stairs",
+        points: [x0, y0, x0 + sw, y0, x0 + sw, y0 + sh, x0, y0 + sh],
+        label: "Escalera",
+        color: STAIR_FILL,
+        className: "Stairs Standard",
+      };
+      saveHistory();
+      setFloors((arr) => [...arr, item]);
+      setSelected({ kind: "floor", id: item.id });
+      return;
+    }
+
     const newComponent = {
       id: UID(),
       ...props,
       x: snap(centerX, gridSize),
       y: snap(centerY, gridSize),
       rot: 0,
-      className: "",
+      className: props.type === "door" ? "Door Single" : props.type === "window" ? "Window Fixed" : "",
     };
 
     if (kind === "opening") {
       saveHistory();
       setOpenings((arr) => [...arr, newComponent]);
-    } else if (kind === "furn") {
-      saveHistory();
-      setFurn((arr) => [...arr, newComponent]);
     }
     setSelected({ kind, id: newComponent.id });
   };
 
   // =================== Render ===================
+  // Track cursor coords on mouse move for display
+  const onMouseMoveWrapped = (e) => {
+    const p = svgPoint(e);
+    setCursorCoords({ x: Math.round(p.x), y: Math.round(p.y) });
+    setMousePos({ x: p.x, y: p.y });
+    onMouseMove(e);
+  };
+
+  // Dynamic status message with measurements
+  const getStatusMessage = () => {
+    if (tool === TOOLS.WALL && draftWall && draftWall.points.length >= 2) {
+      const pts = draftWall.points;
+      const lastX = pts[pts.length - 2];
+      const lastY = pts[pts.length - 1];
+      const curLen = segmentLengthM(lastX, lastY, mousePos.x, mousePos.y);
+      const totalLen = pxToM(wallTotalLength(pts));
+      const numPts = pts.length / 2;
+      return `Muro: Punto ${numPts} · Segmento actual: ${curLen}m · Total: ${totalLen}m · Doble clic para terminar`;
+    }
+    if (tool === TOOLS.FLOOR && draftFloor && draftFloor.points.length >= 2) {
+      const numPts = draftFloor.points.length / 2;
+      const area = numPts >= 3 ? polygonAreaM2(draftFloor.points) : "—";
+      return `Suelo: ${numPts} vértices · Área: ${area} m² · Doble clic para cerrar (mín. 3 puntos)`;
+    }
+    if (selected && selObj) {
+      if (selected.kind === "wall") {
+        return `Muro seleccionado · Longitud: ${pxToM(wallTotalLength(selObj.points))}m · Espesor: ${selObj.thickness}cm`;
+      }
+      if (selected.kind === "floor") {
+        return `Suelo seleccionado · Área: ${polygonAreaM2(selObj.points)} m² · ${selObj.label || "Sin etiqueta"}`;
+      }
+      if (selected.kind === "opening") {
+        return `${selObj.type === "door" ? "Puerta" : "Ventana"} · Ancho: ${pxToM(selObj.w)}m · Rotación: ${Math.round(selObj.rot)}°`;
+      }
+      if (selected.kind === "furn") {
+        return `Mueble · ${pxToM(selObj.w)}m × ${pxToM(selObj.h)}m · Rotación: ${Math.round(selObj.rot)}°`;
+      }
+    }
+    return toolStatusMap[tool] || "";
+  };
+
+  const hasContent = walls.length > 0 || floors.length > 0 || openings.length > 0 || furn.length > 0 || genericElements.length > 0;
+
   return (
     <div className="svg-editor">
+      {/* Welcome overlay */}
+      {showWelcome && (
+        <div className="welcome-overlay">
+          <div className="welcome-card">
+            <h2>🏗️ Editor de Planos</h2>
+            <p className="subtitle">Herramientas de edición arquitectónica estilo CAD para tus planos SVG.</p>
+
+            <div className="welcome-section">
+              <h3>⌨️ Atajos de teclado</h3>
+              <div className="welcome-shortcuts">
+                <div className="shortcut-item"><span className="shortcut-key">S</span> Seleccionar</div>
+                <div className="shortcut-item"><span className="shortcut-key">W</span> Dibujar muro</div>
+                <div className="shortcut-item"><span className="shortcut-key">D</span> Colocar puerta</div>
+                <div className="shortcut-item"><span className="shortcut-key">V</span> Colocar ventana</div>
+                <div className="shortcut-item"><span className="shortcut-key">M</span> Colocar mueble</div>
+                <div className="shortcut-item"><span className="shortcut-key">E</span> Borrar</div>
+                <div className="shortcut-item"><span className="shortcut-key">Espacio</span> Pan</div>
+                <div className="shortcut-item"><span className="shortcut-key">+/-</span> Zoom</div>
+                <div className="shortcut-item"><span className="shortcut-key">Ctrl+Z</span> Deshacer</div>
+                <div className="shortcut-item"><span className="shortcut-key">Ctrl+Y</span> Rehacer</div>
+                <div className="shortcut-item"><span className="shortcut-key">Del</span> Eliminar elem.</div>
+                <div className="shortcut-item"><span className="shortcut-key">Esc</span> Cancelar</div>
+              </div>
+            </div>
+
+            <div className="welcome-section">
+              <h3>💡 Consejos</h3>
+              <ul className="welcome-tips">
+                <li>Usa la <strong>rueda del mouse</strong> para hacer zoom en el canvas</li>
+                <li>Los <strong>muros</strong> se dibujan punto a punto — haz <strong>doble clic</strong> para terminar</li>
+                <li>Los <strong>suelos</strong> son polígonos editables con etiqueta y color</li>
+                <li>Las <strong>etiquetas y clases CSS</strong> se preservan al guardar el SVG</li>
+                <li>Selecciona un elemento para ver sus <strong>handles de escala</strong> (azul) y <strong>rotación</strong> (naranja)</li>
+                <li>Los componentes de la paleta izquierda se colocan en el <strong>centro del canvas</strong></li>
+              </ul>
+            </div>
+
+            <button className="welcome-close" onClick={() => setShowWelcome(false)}>
+              ✅ Entendido, ¡empezar a editar!
+            </button>
+          </div>
+        </div>
+      )}
+
       <Topbar
         tool={tool}
         setTool={setTool}
@@ -1046,6 +1522,10 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
         rawScale={rawScale}
         setRawScale={setRawScale}
         saving={saving}
+        undo={undo}
+        redo={redo}
+        historySize={history.past.length}
+        futureSize={history.future.length}
       />
 
       <div className="editor-body">
@@ -1056,10 +1536,21 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
         <div
           ref={stageRef}
           className="canvas-wrap"
-          onMouseMove={onMouseMove}
+          onMouseMove={onMouseMoveWrapped}
           onMouseUp={onMouseUp}
           style={{ touchAction: "none" }}
         >
+          {/* Canvas empty hint */}
+          {!hasContent && !showRaw && (
+            <div className="canvas-empty-hint">
+              <div className="icon">📐</div>
+              <div className="title">Canvas vacío</div>
+              <div className="desc">Importa un SVG existente o empieza a dibujar muros, suelos y puertas con las herramientas de arriba.</div>
+            </div>
+          )}
+
+          {/* Coordinate display */}
+          <div className="coord-display">X: {cursorCoords.x}cm ({pxToM(cursorCoords.x)}m) · Y: {cursorCoords.y}cm ({pxToM(cursorCoords.y)}m)</div>
           <svg
             ref={svgRef}
             className={`canvas tool-${tool}`}
@@ -1151,48 +1642,97 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
                 );
               })}
 
-              {/* Muros existentes */}
+              {/* Suelos y escaleras existentes */}
               {floors.map((f) => {
                 const isSelected = selected?.id === f.id;
                 const isHoveredForDelete = hoveredForDelete?.id === f.id;
+                const isStairs = f.type === "stairs";
+                const xs = f.points.filter((_, i) => i % 2 === 0);
+                const ys = f.points.filter((_, i) => i % 2 === 1);
+                const cx = xs.reduce((a, b) => a + b, 0) / xs.length;
+                const cy = ys.reduce((a, b) => a + b, 0) / ys.length;
+                const areaM2 = polygonAreaM2(f.points);
+                // bbox para los escalones
+                const bx1 = Math.min(...xs), bx2 = Math.max(...xs);
+                const by1 = Math.min(...ys), by2 = Math.max(...ys);
+                const bw = bx2 - bx1, bh = by2 - by1;
+                const nSteps = 6;
                 return (
                   <g
                     key={f.id}
                     className={f.className}
+                    data-interactive="true"
                     onMouseDown={(e) => startMove("floor", f.id, e)}
                     onMouseEnter={() =>
                       setHoveredForDelete({ kind: "floor", id: f.id })
                     }
                     onMouseLeave={() => setHoveredForDelete(null)}
+                    style={{ cursor: tool === TOOLS.SELECT ? "move" : "default" }}
                   >
                     <polygon
                       points={toPairString(f.points)}
-                      fill={f.color || "#eeeeee"}
-                      stroke={isHoveredForDelete ? "#ff0000" : "#999"}
-                      strokeWidth="1"
-                      opacity="0.5"
+                      fill={f.color || (isStairs ? STAIR_FILL : "#eeeeee")}
+                      stroke={isHoveredForDelete ? "#ff0000" : isSelected ? "#00AEEF" : (isStairs ? STAIR_LINE : "#999")}
+                      strokeWidth={isSelected ? 2 : 1}
+                      opacity={isStairs ? 0.9 : 0.5}
                     />
-                    {/* Label del suelo */}
-                    {f.label && (
+                    {/* Escalones decorativos */}
+                    {isStairs && Array.from({ length: nSteps - 1 }).map((_, i) => {
+                      const st = i + 1;
+                      if (bw >= bh) {
+                        const sx = bx1 + (bw * st) / nSteps;
+                        return <line key={i} x1={sx} y1={by1} x2={sx} y2={by2} stroke={STAIR_LINE} strokeWidth={0.7} pointerEvents="none" />;
+                      }
+                      const sy = by1 + (bh * st) / nSteps;
+                      return <line key={i} x1={bx1} y1={sy} x2={bx2} y2={sy} stroke={STAIR_LINE} strokeWidth={0.7} pointerEvents="none" />;
+                    })}
+                    {/* Label */}
+                    <text
+                      x={cx}
+                      y={cy - 8}
+                      textAnchor="middle"
+                      dominantBaseline="middle"
+                      fontSize={14 / zoom}
+                      fontWeight="600"
+                      fill={isStairs ? "#5a3e1b" : "#333"}
+                      style={{ pointerEvents: "none", userSelect: "none" }}
+                    >
+                      {f.label || (isStairs ? "Escalera" : "Suelo")}
+                    </text>
+                    {/* Área en m² (no para escaleras) */}
+                    {!isStairs && (
                       <text
-                        x={
-                          f.points.filter((_, i) => i % 2 === 0).reduce((a, b) => a + b, 0) /
-                          (f.points.length / 2)
-                        }
-                        y={
-                          f.points.filter((_, i) => i % 2 === 1).reduce((a, b) => a + b, 0) /
-                          (f.points.length / 2)
-                        }
+                        x={cx}
+                        y={cy + 10}
                         textAnchor="middle"
                         dominantBaseline="middle"
-                        fontSize="14"
-                        fill="#333"
+                        fontSize={11 / zoom}
+                        fill="#2b5748"
+                        fontWeight="700"
                         style={{ pointerEvents: "none", userSelect: "none" }}
                       >
-                        {f.label}
+                        {areaM2} m²
                       </text>
                     )}
                     {isSelected && <HighlightBBox points={f.points} />}
+                    {/* Vértices arrastrables para redimensionar/reformar */}
+                    {isSelected && tool === TOOLS.SELECT &&
+                      f.points.map((_, i) =>
+                        i % 2 === 0 && (
+                          <circle
+                            key={`fv-${i}`}
+                            cx={f.points[i]}
+                            cy={f.points[i + 1]}
+                            r={6 / zoom}
+                            fill="#00AEEF"
+                            stroke="#fff"
+                            strokeWidth={2 / zoom}
+                            style={{ cursor: "crosshair" }}
+                            data-interactive="true"
+                            onMouseDown={(e) => startFloorVertexDrag(f.id, i, e)}
+                          />
+                        )
+                      )}
                   </g>
                 );
               })}
@@ -1203,12 +1743,55 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
                   <polygon
                     points={toPairString(draftFloor.points)}
                     fill={draftFloor.color || "#eeeeee"}
-                    stroke="#666"
-                    strokeWidth="1"
-                    strokeDasharray="4 4"
-                    opacity="0.5"
+                    stroke="#618764"
+                    strokeWidth="2"
+                    strokeDasharray="6 4"
+                    opacity="0.4"
                     style={{ pointerEvents: "none" }}
                   />
+                  {/* Ghost line al cursor */}
+                  {draftFloor.points.length >= 2 && (
+                    <line
+                      x1={draftFloor.points[draftFloor.points.length - 2]}
+                      y1={draftFloor.points[draftFloor.points.length - 1]}
+                      x2={mousePos.x}
+                      y2={mousePos.y}
+                      stroke="#618764"
+                      strokeWidth="1"
+                      strokeDasharray="4 4"
+                      style={{ pointerEvents: "none" }}
+                    />
+                  )}
+                  {/* Vértices del draft */}
+                  {draftFloor.points.map((_, i) =>
+                    i % 2 === 0 && (
+                      <circle
+                        key={i}
+                        cx={draftFloor.points[i]}
+                        cy={draftFloor.points[i + 1]}
+                        r={4 / zoom}
+                        fill="#618764"
+                        stroke="#fff"
+                        strokeWidth={1 / zoom}
+                        style={{ pointerEvents: "none" }}
+                      />
+                    )
+                  )}
+                  {/* Área parcial si tiene 3+ puntos */}
+                  {draftFloor.points.length >= 6 && (
+                    <text
+                      x={draftFloor.points.filter((_, i) => i % 2 === 0).reduce((a, b) => a + b, 0) / (draftFloor.points.length / 2)}
+                      y={draftFloor.points.filter((_, i) => i % 2 === 1).reduce((a, b) => a + b, 0) / (draftFloor.points.length / 2)}
+                      textAnchor="middle"
+                      dominantBaseline="middle"
+                      fontSize={12 / zoom}
+                      fill="#2b5748"
+                      fontWeight="700"
+                      style={{ pointerEvents: "none" }}
+                    >
+                      {polygonAreaM2(draftFloor.points)} m²
+                    </text>
+                  )}
                 </g>
               )}
 
@@ -1220,21 +1803,48 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
                   <g
                     key={w.id}
                     className={w.className}
+                    data-interactive="true"
                     onMouseDown={(e) => startMove("wall", w.id, e)}
                     onMouseEnter={() =>
                       setHoveredForDelete({ kind: "wall", id: w.id })
                     }
                     onMouseLeave={() => setHoveredForDelete(null)}
+                    style={{ cursor: tool === TOOLS.SELECT ? "move" : "default" }}
                   >
                     <polyline
                       points={toPairString(w.points)}
                       fill="none"
-                      stroke={isHoveredForDelete ? "#ff0000" : "#111"}
+                      stroke={isHoveredForDelete ? "#ff0000" : isSelected ? "#0369a1" : "#111"}
                       strokeWidth={w.thickness}
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     />
+                    {/* Dimension labels en cada segmento */}
+                    {w.points.length >= 4 && w.points.map((_, i) => {
+                      if (i % 2 !== 0 || i + 3 >= w.points.length) return null;
+                      const x1 = w.points[i], y1 = w.points[i + 1];
+                      const x2 = w.points[i + 2], y2 = w.points[i + 3];
+                      const len = segmentLengthM(x1, y1, x2, y2);
+                      const pos = dimLabelPos(x1, y1, x2, y2, w.thickness / 2 + 10);
+                      return (
+                        <text
+                          key={`dim-${i}`}
+                          x={pos.x}
+                          y={pos.y}
+                          textAnchor="middle"
+                          dominantBaseline="middle"
+                          fontSize={10 / zoom}
+                          fontWeight="600"
+                          fill="#2b5748"
+                          transform={`rotate(${pos.angle}, ${pos.x}, ${pos.y})`}
+                          style={{ pointerEvents: "none", userSelect: "none" }}
+                        >
+                          {len}m
+                        </text>
+                      );
+                    })}
                     {isSelected && <HighlightBBox points={w.points} />}
+                    {/* Vértices arrastrables al seleccionar */}
                     {isSelected &&
                       w.points.map(
                         (_, i) =>
@@ -1243,8 +1853,39 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
                               key={i}
                               cx={w.points[i]}
                               cy={w.points[i + 1]}
-                              r="5"
+                              r={6 / zoom}
                               fill="#00AEEF"
+                              stroke="#fff"
+                              strokeWidth={2 / zoom}
+                              style={{ cursor: "crosshair" }}
+                              data-interactive="true"
+                              onMouseDown={(e) => {
+                                e.stopPropagation();
+                                if (tool !== TOOLS.SELECT) return;
+                                saveHistory();
+                                const vertexIdx = i;
+                                const startP = svgPoint(e);
+                                const origX = w.points[vertexIdx];
+                                const origY = w.points[vertexIdx + 1];
+                                const onMove = (ev) => {
+                                  const p = svgPoint(ev);
+                                  const dx = p.x - startP.x;
+                                  const dy = p.y - startP.y;
+                                  setWalls((arr) => arr.map((ww) => {
+                                    if (ww.id !== w.id) return ww;
+                                    const newPts = [...ww.points];
+                                    newPts[vertexIdx] = snap(origX + dx, gridSize);
+                                    newPts[vertexIdx + 1] = snap(origY + dy, gridSize);
+                                    return { ...ww, points: newPts };
+                                  }));
+                                };
+                                const onUp = () => {
+                                  window.removeEventListener("mousemove", onMove);
+                                  window.removeEventListener("mouseup", onUp);
+                                };
+                                window.addEventListener("mousemove", onMove);
+                                window.addEventListener("mouseup", onUp);
+                              }}
                             />
                           )
                       )}
@@ -1254,14 +1895,102 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
 
               {/* Muro en edición */}
               {draftWall && (
-                <polyline
-                  points={toPairString(draftWall.points)}
-                  fill="none"
-                  stroke="#666"
-                  strokeWidth={draftWall.thickness}
-                  strokeDasharray="6 6"
-                  style={{ pointerEvents: "none" }}
-                />
+                <g style={{ pointerEvents: "none" }}>
+                  <polyline
+                    points={toPairString(draftWall.points)}
+                    fill="none"
+                    stroke="#0369a1"
+                    strokeWidth={draftWall.thickness}
+                    strokeDasharray="8 4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    opacity="0.7"
+                  />
+                  {/* Ghost line al cursor */}
+                  {draftWall.points.length >= 2 && (
+                    <>
+                      <line
+                        x1={draftWall.points[draftWall.points.length - 2]}
+                        y1={draftWall.points[draftWall.points.length - 1]}
+                        x2={mousePos.x}
+                        y2={mousePos.y}
+                        stroke="#618764"
+                        strokeWidth={Math.max(2, draftWall.thickness * 0.5)}
+                        strokeDasharray="4 4"
+                        opacity="0.5"
+                      />
+                      {/* Medida del segmento actual */}
+                      {(() => {
+                        const lx = draftWall.points[draftWall.points.length - 2];
+                        const ly = draftWall.points[draftWall.points.length - 1];
+                        const len = segmentLengthM(lx, ly, mousePos.x, mousePos.y);
+                        const pos = dimLabelPos(lx, ly, mousePos.x, mousePos.y, 18);
+                        return (
+                          <>
+                            <rect
+                              x={pos.x - 24 / zoom}
+                              y={pos.y - 8 / zoom}
+                              width={48 / zoom}
+                              height={16 / zoom}
+                              rx={4 / zoom}
+                              fill="rgba(43,87,72,0.9)"
+                              transform={`rotate(${pos.angle}, ${pos.x}, ${pos.y})`}
+                            />
+                            <text
+                              x={pos.x}
+                              y={pos.y}
+                              textAnchor="middle"
+                              dominantBaseline="middle"
+                              fontSize={10 / zoom}
+                              fontWeight="700"
+                              fill="#fff"
+                              transform={`rotate(${pos.angle}, ${pos.x}, ${pos.y})`}
+                            >
+                              {len}m
+                            </text>
+                          </>
+                        );
+                      })()}
+                    </>
+                  )}
+                  {/* Vértices colocados */}
+                  {draftWall.points.map((_, i) =>
+                    i % 2 === 0 && (
+                      <circle
+                        key={i}
+                        cx={draftWall.points[i]}
+                        cy={draftWall.points[i + 1]}
+                        r={5 / zoom}
+                        fill="#0369a1"
+                        stroke="#fff"
+                        strokeWidth={2 / zoom}
+                      />
+                    )
+                  )}
+                  {/* Dimension labels en segmentos ya colocados */}
+                  {draftWall.points.length >= 4 && draftWall.points.map((_, i) => {
+                    if (i % 2 !== 0 || i + 3 >= draftWall.points.length) return null;
+                    const x1 = draftWall.points[i], y1 = draftWall.points[i + 1];
+                    const x2 = draftWall.points[i + 2], y2 = draftWall.points[i + 3];
+                    const len = segmentLengthM(x1, y1, x2, y2);
+                    const pos = dimLabelPos(x1, y1, x2, y2, 14);
+                    return (
+                      <text
+                        key={`dd-${i}`}
+                        x={pos.x}
+                        y={pos.y}
+                        textAnchor="middle"
+                        dominantBaseline="middle"
+                        fontSize={9 / zoom}
+                        fontWeight="600"
+                        fill="#0369a1"
+                        transform={`rotate(${pos.angle}, ${pos.x}, ${pos.y})`}
+                      >
+                        {len}m
+                      </text>
+                    );
+                  })}
+                </g>
               )}
 
               {/* Aberturas con controles de transformación */}
@@ -1285,13 +2014,13 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
                       <DoorShape
                         w={o.w}
                         swing={o.swing}
-                        stroke={isHoveredForDelete ? "#ff0000" : "#111"}
+                        stroke={isHoveredForDelete ? "#ff0000" : DOOR_COLOR}
                       />
                     ) : (
                       <WindowShape
                         w={o.w}
                         h={o.h}
-                        stroke={isHoveredForDelete ? "#ff0000" : "#0A74DA"}
+                        stroke={isHoveredForDelete ? "#ff0000" : WINDOW_COLOR}
                       />
                     )}
 
@@ -1543,6 +2272,9 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
             </div>
           )}
 
+          {/* Status bar */}
+          <div className="editor-status">{getStatusMessage()}</div>
+
           {toast && <div className="toast">{toast}</div>}
         </div>
 
@@ -1553,9 +2285,11 @@ export default function SvgEditor({ initialSvg, onSave, saving }) {
             selectedKind={selected?.kind}
             onChange={updateSelected}
             wallsCount={walls.length}
+            floorsCount={floors.filter((f) => f.type !== "stairs").length}
             opensCount={openings.length}
-            furnCount={furn.length}
+            stairsCount={floors.filter((f) => f.type === "stairs").length}
             genericCount={genericElements.length}
+            activeTool={tool}
           />
         )}
       </div>
@@ -1580,39 +2314,105 @@ function Topbar({
   rawScale,
   setRawScale,
   saving,
+  undo,
+  redo,
+  historySize,
+  futureSize,
 }) {
-  const TOOLS_BUTTONS = [
-    ["Seleccionar", TOOLS.SELECT],
-    ["Pan", TOOLS.PAN],
-    ["Muro", TOOLS.WALL],
-    ["Suelo", TOOLS.FLOOR],
-    ["Puerta", TOOLS.DOOR],
-    ["Ventana", TOOLS.WINDOW],
-    ["Mueble", TOOLS.FURNITURE],
-    ["Borrar", TOOLS.ERASE],
+  const DRAW_TOOLS = [
+    ["🖱️ Seleccionar", TOOLS.SELECT, "Seleccionar y mover elementos (S)"],
+    ["✋ Pan", TOOLS.PAN, "Mover la vista del canvas (Espacio)"],
   ];
+  const CREATE_TOOLS = [
+    ["📏 Muro", TOOLS.WALL, "Dibujar muros punto a punto (W)"],
+    ["⬜ Suelo", TOOLS.FLOOR, "Dibujar polígono de suelo (F)"],
+    ["🚪 Puerta", TOOLS.DOOR, "Colocar puerta (D)"],
+    ["🪟 Ventana", TOOLS.WINDOW, "Colocar ventana (V)"],
+    ["🪜 Escalera", TOOLS.STAIRS, "Colocar escalera (T)"],
+  ];
+  const DELETE_TOOLS = [
+    ["🗑️ Borrar", TOOLS.ERASE, "Eliminar elementos con clic (E)", "danger-tool"],
+  ];
+
   return (
     <div className="topbar">
       <div className="left">
-        <strong>🏗️ Editor de Planos Arquitectónicos</strong>
-        <span className="hint">
-          S: Seleccionar | W: Muro | D: Puerta | V: Ventana | M: Mueble | E: Borrar
-          | Espacio: Pan | Rueda: Zoom
-        </span>
+        <strong>🏗️ Editor CAD</strong>
+        <span className="hint">Planos arquitectónicos</span>
       </div>
+
       <div className="tools">
-        {TOOLS_BUTTONS.map(([label, val]) => (
+        {/* Undo/Redo */}
+        <button
+          className="btn"
+          onClick={undo}
+          disabled={historySize === 0}
+          title="Deshacer (Ctrl+Z)"
+        >↩️</button>
+        <button
+          className="btn"
+          onClick={redo}
+          disabled={futureSize === 0}
+          title="Rehacer (Ctrl+Y)"
+        >↪️</button>
+
+        <div className="tool-sep" />
+
+        {DRAW_TOOLS.map(([label, val, tip]) => (
           <button
             key={val}
             className={tool === val ? "btn active" : "btn"}
             onClick={() => setTool(val)}
+            title={tip}
+          >
+            {label}
+          </button>
+        ))}
+
+        <div className="tool-sep" />
+
+        {CREATE_TOOLS.map(([label, val, tip]) => (
+          <button
+            key={val}
+            className={tool === val ? "btn active" : "btn"}
+            onClick={() => setTool(val)}
+            title={tip}
+          >
+            {label}
+          </button>
+        ))}
+
+        <div className="tool-sep" />
+
+        {DELETE_TOOLS.map(([label, val, tip, cls]) => (
+          <button
+            key={val}
+            className={`btn ${cls || ""} ${tool === val ? "active" : ""}`}
+            onClick={() => setTool(val)}
+            title={tip}
           >
             {label}
           </button>
         ))}
       </div>
+
       <div className="right">
-        <label>
+        {/* Zoom display */}
+        <div className="zoom-display">
+          <button
+            className="zoom-btn"
+            onClick={() => setZoom((z) => clamp(z / 1.2, 0.1, 10))}
+            title="Alejar"
+          >−</button>
+          <span className="zoom-pct">{Math.round(zoom * 100)}%</span>
+          <button
+            className="zoom-btn"
+            onClick={() => setZoom((z) => clamp(z * 1.2, 0.1, 10))}
+            title="Acercar"
+          >+</button>
+        </div>
+
+        <label title="Tamaño de cuadrícula en píxeles">
           Grid{" "}
           <input
             type="number"
@@ -1624,18 +2424,20 @@ function Topbar({
             }
           />
         </label>
-        <label>
+
+        <label title="Mostrar/ocultar el SVG importado como base">
           <input
             type="checkbox"
             checked={showRaw}
             onChange={(e) => setShowRaw(e.target.checked)}
           />{" "}
-          Mostrar SVG
+          Base
         </label>
+
         {showRaw && (
           <>
-            <label>
-              Opacidad{" "}
+            <label title="Opacidad del SVG base">
+              Op.{" "}
               <input
                 type="range"
                 min="0"
@@ -1645,8 +2447,8 @@ function Topbar({
                 onChange={(e) => setRawOpacity(Number(e.target.value))}
               />
             </label>
-            <label>
-              Escala{" "}
+            <label title="Escala del SVG base">
+              Esc.{" "}
               <input
                 type="range"
                 min="0.1"
@@ -1658,11 +2460,12 @@ function Topbar({
             </label>
           </>
         )}
-        <button className="btn" onClick={downloadSVG} disabled={saving}>
-          {saving ? "💾 Guardando..." : "💾 Guardar"}
+
+        <button className="btn primary" onClick={downloadSVG} disabled={saving} title="Guardar el plano como SVG">
+          {saving ? "⏳ Guardando..." : "💾 Guardar"}
         </button>
-        <label className="btn secondary">
-          📁 Importar SVG
+        <label className="btn secondary" title="Importar un archivo SVG existente">
+          📁 Importar
           <input
             type="file"
             accept=".svg, image/svg+xml"
@@ -1682,33 +2485,60 @@ function PropsPanel({
   wallsCount,
   floorsCount,
   opensCount,
-  furnCount,
+  stairsCount,
   genericCount,
+  activeTool,
 }) {
+  // Tool-specific contextual help
+  const toolHelp = {
+    [TOOLS.SELECT]: { icon: "🖱️", title: "Modo Selección", tips: ["Clic en un elemento para seleccionarlo", "Arrastra para mover", "Handles azules para escalar", "Handle naranja para rotar", "Delete para eliminar"] },
+    [TOOLS.WALL]: { icon: "📏", title: "Dibujar Muro", tips: ["Clic para agregar puntos del muro", "Doble clic para terminar el muro", "Se conecta automáticamente a puntos cercanos (snap)", "Escape para cancelar"] },
+    [TOOLS.FLOOR]: { icon: "⬜", title: "Dibujar Suelo", tips: ["Clic para agregar vértices del polígono", "Mínimo 3 puntos para cerrar", "Doble clic para terminar", "Puedes cambiar la etiqueta y el color"] },
+    [TOOLS.DOOR]: { icon: "🚪", title: "Colocar Puerta", tips: ["Clic en el canvas para colocar", "Ajusta el ángulo de apertura después", "Se cambia a Selección al colocar"] },
+    [TOOLS.WINDOW]: { icon: "🪟", title: "Colocar Ventana", tips: ["Clic en el canvas para colocar", "Ajusta el ancho después en propiedades"] },
+    [TOOLS.STAIRS]: { icon: "🪜", title: "Colocar Escalera", tips: ["Clic en el canvas para colocar", "Arrastra los vértices para ajustar el tamaño", "Mantiene la categoría 'Stairs' del modelo"] },
+    [TOOLS.ERASE]: { icon: "🗑️", title: "Modo Borrar", tips: ["Pasa el cursor sobre un elemento (se resalta en rojo)", "Clic para eliminarlo definitivamente"] },
+    [TOOLS.PAN]: { icon: "✋", title: "Mover Vista", tips: ["Arrastra para desplazar el canvas", "También puedes mantener Espacio"] },
+  };
+
+  const currentHelp = toolHelp[activeTool] || toolHelp[TOOLS.SELECT];
+
   if (!selected)
     return (
       <aside className="props">
-        <h3>📊 Propiedades</h3>
-        <p className="muted">
-          Paredes: {wallsCount} · Suelos: {floorsCount} · Aberturas: {opensCount} · Muebles: {furnCount} ·
-          Elementos: {genericCount}
-        </p>
-        <p>Selecciona un elemento para ver sus propiedades.</p>
+        <h3>📊 Panel de información</h3>
+
+        {/* Stats */}
+        <div className="props-stats">
+          <div className="props-stat">
+            <div className="props-stat-num">{wallsCount}</div>
+            <div className="props-stat-label">Muros</div>
+          </div>
+          <div className="props-stat">
+            <div className="props-stat-num">{floorsCount || 0}</div>
+            <div className="props-stat-label">Suelos</div>
+          </div>
+          <div className="props-stat">
+            <div className="props-stat-num">{opensCount}</div>
+            <div className="props-stat-label">Aberturas</div>
+          </div>
+          <div className="props-stat">
+            <div className="props-stat-num">{stairsCount || 0}</div>
+            <div className="props-stat-label">Escaleras</div>
+          </div>
+        </div>
+
+        {genericCount > 0 && (
+          <p className="muted">+ {genericCount} elementos importados</p>
+        )}
+
+        {/* Contextual tool help */}
         <div className="instructions">
-          <h4>🎯 Instrucciones:</h4>
+          <h4>{currentHelp.icon} {currentHelp.title}</h4>
           <ul>
-            <li>
-              <strong>Mover:</strong> Arrastra el elemento
-            </li>
-            <li>
-              <strong>Escalar:</strong> Usa los handles azules
-            </li>
-            <li>
-              <strong>Rotar:</strong> Usa el handle naranja
-            </li>
-            <li>
-              <strong>Eliminar:</strong> Presiona Delete
-            </li>
+            {currentHelp.tips.map((tip, i) => (
+              <li key={i}>{tip}</li>
+            ))}
           </ul>
         </div>
       </aside>
@@ -1719,14 +2549,18 @@ function PropsPanel({
       <h3>⚙️ Propiedades</h3>
       <div className="form">
         <TextField
-          label="Clase CSS"
+          label="Clase CSS (etiqueta)"
           value={selected.className || ""}
           onChange={(v) => onChange({ className: v })}
         />
 
         {selectedKind === "opening" && (
           <>
-            <Field label="Tipo" readOnly value={selected.type} />
+            <Field label="Tipo" readOnly value={selected.type === "door" ? "Puerta" : "Ventana"} />
+            <div className="props-metric">
+              <span>Ancho:</span>
+              <strong>{pxToM(selected.w)}m</strong> ({selected.w}cm)
+            </div>
             <NumberField
               label="Ancho (cm)"
               value={selected.w}
@@ -1736,7 +2570,7 @@ function PropsPanel({
             />
             {selected.type === "door" && (
               <NumberField
-                label="Apertura (°)"
+                label="Apertura (deg)"
                 value={selected.swing ?? 90}
                 min={30}
                 max={180}
@@ -1744,11 +2578,21 @@ function PropsPanel({
               />
             )}
             <NumberField
-              label="Rotación (°)"
+              label="Rotacion (deg)"
               value={selected.rot}
               min={-180}
               max={180}
               onChange={(v) => onChange({ rot: v })}
+            />
+            <NumberField
+              label="Posicion X (cm)"
+              value={Math.round(selected.x)}
+              onChange={(v) => onChange({ x: v })}
+            />
+            <NumberField
+              label="Posicion Y (cm)"
+              value={Math.round(selected.y)}
+              onChange={(v) => onChange({ y: v })}
             />
           </>
         )}
@@ -1756,16 +2600,16 @@ function PropsPanel({
         {selectedKind === "furn" && (
           <>
             <SelectField
-              label="Mueble"
+              label="Tipo de mueble"
               value={selected.kind}
               options={[
-                ["bed", "Cama"],
-                ["table", "Mesa"],
-                ["sofa", "Sofá"],
-                ["wc", "Inodoro"],
-                ["sink", "Lavamanos"],
-                ["shower", "Ducha"],
-                ["kitchen", "Mód. Cocina"],
+                ["bed", "🛏️ Cama"],
+                ["table", "🪑 Mesa"],
+                ["sofa", "🛋️ Sofá"],
+                ["wc", "🚽 Inodoro"],
+                ["sink", "⚪ Lavamanos"],
+                ["shower", "🚿 Ducha"],
+                ["kitchen", "🍳 Mód. Cocina"],
               ]}
               onChange={(v) => onChange({ kind: v })}
             />
@@ -1795,6 +2639,14 @@ function PropsPanel({
 
         {selectedKind === "wall" && (
           <>
+            <div className="props-metric">
+              <span>Longitud total:</span>
+              <strong>{pxToM(wallTotalLength(selected.points))}m</strong>
+            </div>
+            <div className="props-metric">
+              <span>Segmentos:</span>
+              <strong>{Math.max(0, selected.points.length / 2 - 1)}</strong>
+            </div>
             <NumberField
               label="Espesor (cm)"
               value={selected.thickness}
@@ -1803,20 +2655,63 @@ function PropsPanel({
               onChange={(v) => onChange({ thickness: v })}
             />
             <p className="muted">
-              * La edición de vértices individuales se añadirá en una futura versión.
+              Arrastra los vertices azules para editar la forma del muro. Las medidas se actualizan automaticamente.
             </p>
           </>
         )}
 
-        {selectedKind === "floor" && (
+        {selectedKind === "floor" && selected.type === "stairs" && (
           <>
+            <Field label="Tipo" readOnly value="Escalera (Stairs)" />
+            <div className="props-metric">
+              <span>Vertices:</span>
+              <strong>{selected.points.length / 2}</strong>
+            </div>
+            <label className="field">
+              <span>Color</span>
+              <input
+                type="color"
+                value={selected.color || STAIR_FILL}
+                onChange={(e) => onChange({ color: e.target.value })}
+              />
+            </label>
+            <p className="muted">
+              Mantiene la categoría <code>Stairs</code> del modelo. Arrastra los vértices azules para
+              redimensionarla.
+            </p>
+          </>
+        )}
+
+        {selectedKind === "floor" && selected.type !== "stairs" && (
+          <>
+            <div className="props-metric">
+              <span>Area:</span>
+              <strong>{polygonAreaM2(selected.points)} m2</strong>
+            </div>
+            <div className="props-metric">
+              <span>Vertices:</span>
+              <strong>{selected.points.length / 2}</strong>
+            </div>
+            <SelectField
+              label="Tipo de habitación"
+              value={subtypeFromClass(selected.className) || ""}
+              options={[
+                ["", "— Sin categoría —"],
+                ...ROOM_CATEGORIES.map((c) => [c.subtype, c.es]),
+              ]}
+              onChange={(v) => {
+                const cat = ROOM_CATEGORIES.find((c) => c.subtype === v);
+                if (cat) onChange({ className: `Space ${cat.subtype}`, label: cat.es, color: cat.color });
+                else onChange({ className: "" });
+              }}
+            />
             <TextField
-              label="Etiqueta"
+              label="Etiqueta del suelo"
               value={selected.label || ""}
               onChange={(v) => onChange({ label: v })}
             />
             <label className="field">
-              <span>Color</span>
+              <span>Color del suelo</span>
               <input
                 type="color"
                 value={selected.color || "#eeeeee"}
@@ -1824,16 +2719,17 @@ function PropsPanel({
               />
             </label>
             <p className="muted">
-              * Doble clic para terminar de dibujar un suelo.
+              Elige el tipo de habitación (categoría del modelo) y el color se ajusta solo. Puedes
+              redimensionar el suelo arrastrando sus vértices azules.
             </p>
           </>
         )}
 
         {selectedKind === "generic" && (
           <>
-            <Field label="Tipo" readOnly value={selected.tag} />
+            <Field label="Tipo SVG" readOnly value={selected.tag} />
             <p className="muted">
-              * Elemento SVG genérico. Puedes moverlo y asignarle clases CSS.
+              💡 Elemento SVG importado. Puedes moverlo y asignarle clases CSS para identificarlo.
             </p>
           </>
         )}
@@ -1915,26 +2811,40 @@ function HighlightBBox({ points }) {
   );
 }
 
-function DoorShape({ w, swing, stroke = "#111" }) {
+function DoorShape({ w, swing = 90, stroke = DOOR_COLOR }) {
+  // Símbolo arquitectónico de puerta: bisagra en el origen, hoja (panel)
+  // perpendicular al muro y arco de barrido (cuarto de círculo) en café.
   const r = w;
-  const endAngle = (swing * Math.PI) / 180;
-  const ex = Math.cos(endAngle) * r;
-  const ey = Math.sin(endAngle) * r;
+  const a0 = -Math.PI / 2;                          // hoja "hacia arriba"
+  const a1 = a0 + (swing * Math.PI) / 180;          // fin del barrido
+  const sx = Math.cos(a0) * r, sy = Math.sin(a0) * r; // (0, -r)
+  const ex = Math.cos(a1) * r, ey = Math.sin(a1) * r;
   const largeArc = swing > 180 ? 1 : 0;
   return (
     <g>
-      <line x1="0" y1="0" x2={w} y2="0" stroke={stroke} strokeWidth="4" />
+      {/* sector tenue */}
       <path
-        d={`M 0 0 A ${r} ${r} 0 ${largeArc} 1 ${ex} ${ey}`}
+        d={`M 0 0 L ${sx} ${sy} A ${r} ${r} 0 ${largeArc} 1 ${ex} ${ey} Z`}
+        fill={stroke}
+        fillOpacity="0.10"
+        stroke="none"
+      />
+      {/* hoja de la puerta */}
+      <line x1="0" y1="0" x2={sx} y2={sy} stroke={stroke} strokeWidth="5" strokeLinecap="round" />
+      {/* arco de apertura */}
+      <path
+        d={`M ${sx} ${sy} A ${r} ${r} 0 ${largeArc} 1 ${ex} ${ey}`}
         fill="none"
         stroke={stroke}
-        strokeWidth="2"
+        strokeWidth="2.5"
       />
+      {/* bisagra */}
+      <circle cx="0" cy="0" r="3.5" fill={stroke} />
     </g>
   );
 }
 
-function WindowShape({ w, h, stroke = "#0A74DA" }) {
+function WindowShape({ w, h, stroke = WINDOW_COLOR }) {
   return (
     <g>
       <line
@@ -2064,68 +2974,95 @@ function toPairString(arr) {
     .join(" ");
 }
 
-function buildSVG({ walls, floors, openings, furn, genericElements, gridSize }) {
+function buildSVG({ walls, floors, openings, furn, genericElements, gridSize, svgSize, defs }) {
   const renderGroup = (items, renderer) => items.map(renderer).join("\n");
+  const size = svgSize || { width: 1600, height: 1000, viewBox: "0 0 1600 1000" };
+  const defsBlock = defs ? `<defs>${defs}</defs>` : "";
+
+  // Convierte un segmento de muro (dos puntos + espesor) al polígono rectangular de 4 vértices.
+  // El parser de Unity/VR requiere <polygon> dentro de cada grupo Wall.
+  const wallSegmentPolygon = (x0, y0, x1, y1, thickness) => {
+    const dx = x1 - x0, dy = y1 - y0;
+    const len = Math.sqrt(dx * dx + dy * dy);
+    if (len === 0) return null;
+    const hx = (-dy / len) * (thickness / 2);
+    const hy = (dx / len) * (thickness / 2);
+    return `${(x0 + hx).toFixed(2)},${(y0 + hy).toFixed(2)} ${(x1 + hx).toFixed(2)},${(y1 + hy).toFixed(2)} ${(x1 - hx).toFixed(2)},${(y1 - hy).toFixed(2)} ${(x0 - hx).toFixed(2)},${(y0 - hy).toFixed(2)}`;
+  };
+
+  // Un segmento por grupo para que el parser de Unity pueda extraer cada pared individualmente.
+  const wallsHtml = walls.flatMap((w) => {
+    const cls = (w.className || "").includes("Wall") ? w.className : "Wall StructuralWall";
+    const segs = [];
+    for (let i = 0; i + 3 < w.points.length; i += 2) {
+      const x0 = w.points[i], y0 = w.points[i + 1];
+      const x1 = w.points[i + 2], y1 = w.points[i + 3];
+      const polyPts = wallSegmentPolygon(x0, y0, x1, y1, w.thickness);
+      if (!polyPts) continue;
+      const segIdx = i / 2;
+      const segId = segIdx === 0 ? w.id : `${w.id}_s${segIdx}`;
+      segs.push(
+        `<g class="${cls}" id="${segId}" data-kind="wall" data-id="${segId}" data-thickness="${w.thickness}" data-points="${x0},${y0},${x1},${y1}">` +
+        `<polygon points="${polyPts}" fill="#111" stroke="none" /></g>`
+      );
+    }
+    return segs;
+  }).join("\n");
 
   return `<?xml version="1.0" encoding="UTF-8"?>
-<svg width="1600" height="1000" viewBox="0 0 1600 1000" xmlns="http://www.w3.org/2000/svg">
+<svg width="${size.width}" height="${size.height}" viewBox="${size.viewBox}" xmlns="http://www.w3.org/2000/svg">
   <!-- Generado por SVG Floorplan Editor | unidad = cm | grid=${gridSize}cm -->
-  <g id="scene">
+  ${defsBlock}
+  <g id="Model">
+    <g class="Floor">
+      <g class="Floorplan" id="Floor_0">
 ${renderGroup(
     floors,
-    (f) =>
-      `<g data-kind="floor" class="${f.className || ""}" data-id="${f.id}" data-label="${f.label || ""
-      }" data-color="${f.color || ""}" data-points="${f.points.join(",")}">
-      <polygon points="${toPairString(f.points)}" fill="${f.color || "#eeeeee"
-      }" stroke="none" opacity="0.5" />
-      ${f.label
-        ? `<text x="${f.points.filter((_, i) => i % 2 === 0).reduce((a, b) => a + b, 0) /
-        (f.points.length / 2)
-        }" y="${f.points.filter((_, i) => i % 2 === 1).reduce((a, b) => a + b, 0) /
-        (f.points.length / 2)
-        }" text-anchor="middle" dominant-baseline="middle" font-size="14" fill="#333" font-family="sans-serif">${f.label
-        }</text>`
-        : ""
+    (f) => {
+      const cx = f.points.filter((_, i) => i % 2 === 0).reduce((a, b) => a + b, 0) / (f.points.length / 2);
+      const cy = f.points.filter((_, i) => i % 2 === 1).reduce((a, b) => a + b, 0) / (f.points.length / 2);
+      if (f.type === "stairs") {
+        const xs = f.points.filter((_, i) => i % 2 === 0);
+        const ys = f.points.filter((_, i) => i % 2 === 1);
+        const bx1 = Math.min(...xs), bx2 = Math.max(...xs), by1 = Math.min(...ys), by2 = Math.max(...ys);
+        const bw = bx2 - bx1, bh = by2 - by1, n = 6;
+        let steps = "";
+        for (let s = 1; s < n; s++) {
+          if (bw >= bh) { const sx = bx1 + (bw * s) / n; steps += `<line x1="${sx}" y1="${by1}" x2="${sx}" y2="${by2}" stroke="${STAIR_LINE}" stroke-width="0.7" />`; }
+          else { const sy = by1 + (bh * s) / n; steps += `<line x1="${bx1}" y1="${sy}" x2="${bx2}" y2="${sy}" stroke="${STAIR_LINE}" stroke-width="0.7" />`; }
+        }
+        return `<g data-kind="floor" data-type="stairs" class="${f.className || "Stairs Standard"}" data-id="${f.id}" data-label="${f.label || "Escalera"}" data-color="${f.color || STAIR_FILL}" data-points="${f.points.join(",")}"><polygon points="${toPairString(f.points)}" fill="${f.color || STAIR_FILL}" stroke="${STAIR_LINE}" stroke-width="1" />${steps}<text x="${cx}" y="${cy}" text-anchor="middle" dominant-baseline="middle" font-size="10" font-weight="600" fill="#5a3e1b">Escalera</text></g>`;
       }
-    </g>`
+      const area = polygonAreaM2(f.points);
+      const nameLabel = f.label
+        ? `<g class="NameLabel"><text x="${cx}" y="${cy - 6}" text-anchor="middle" dominant-baseline="middle" font-size="12" font-weight="600" fill="#222" font-family="sans-serif">${f.label}</text>` +
+          `<text x="${cx}" y="${cy + 10}" text-anchor="middle" dominant-baseline="middle" font-size="10" font-weight="700" fill="#2b5748" font-family="sans-serif">${area} m²</text></g>`
+        : "";
+      return `<g data-kind="floor" class="${f.className || ""}" data-id="${f.id}" data-label="${f.label || ""}" data-color="${f.color || ""}" data-points="${f.points.join(",")}"><polygon points="${toPairString(f.points)}" fill="${f.color || "#eeeeee"}" stroke="none" />${nameLabel}</g>`;
+    }
   )}
-${renderGroup(
-    walls,
-    (w) =>
-      `<g data-kind="wall" class="${w.className || ""}" data-id="${w.id}" data-thickness="${w.thickness
-      }" data-points="${w.points.join(",")}"><polyline points="${toPairString(
-        w.points
-      )}" fill="none" stroke="#111" stroke-width="${w.thickness
-      }" stroke-linecap="round" stroke-linejoin="round"/></g>`
-  )}
+${wallsHtml}
 ${renderGroup(
     openings,
-    (o) =>
-      `<g data-kind="opening" class="${o.className || ""}" data-id="${o.id
-      }" data-type="${o.type}" data-x="${o.x}" data-y="${o.y}" data-w="${o.w
-      }" data-h="${o.h}" data-rot="${o.rot}"${o.swing ? ` data-swing="${o.swing}"` : ""
-      } transform="translate(${o.x} ${o.y
-      }) rotate(${o.rot})">${o.type === "door"
-        ? `<line x1="0" y1="0" x2="${o.w}" y2="0" stroke="#111" stroke-width="4" />
-     <path d="M 0 0 A ${o.w} ${o.w} 0 ${o.swing > 180 ? 1 : 0
-        } 1 ${Math.cos((o.swing * Math.PI) / 180) * o.w} ${Math.sin((o.swing * Math.PI) / 180) * o.w
-        }" fill="none" stroke="#111" stroke-width="2" />`
-        : `<line x1="${-o.w / 2}" y1="0" x2="${o.w / 2
-        }" y2="0" stroke="#0A74DA" stroke-width="${o.h}" />
-     <line x1="${-o.w / 2}" y1="${-o.h / 2}" x2="${o.w / 2
-        }" y2="${-o.h / 2}" stroke="#fff" stroke-width="1" />
-     <line x1="${-o.w / 2}" y1="${o.h / 2}" x2="${o.w / 2
-        }" y2="${o.h / 2}" stroke="#fff" stroke-width="1" />`
+    (o) => {
+      let body;
+      if (o.type === "door") {
+        const r = o.w;
+        const a0 = -Math.PI / 2;
+        const a1 = a0 + ((o.swing || 90) * Math.PI) / 180;
+        const sx = 0, sy = -r;
+        const ex = Math.cos(a1) * r, ey = Math.sin(a1) * r;
+        const la = (o.swing || 90) > 180 ? 1 : 0;
+        body = `<line x1="0" y1="0" x2="${sx}" y2="${sy}" stroke="${DOOR_COLOR}" stroke-width="5" stroke-linecap="round" />` +
+          `<path d="M ${sx} ${sy} A ${r} ${r} 0 ${la} 1 ${ex} ${ey}" fill="none" stroke="${DOOR_COLOR}" stroke-width="2.5" />` +
+          `<circle cx="0" cy="0" r="3.5" fill="${DOOR_COLOR}" />`;
+      } else {
+        body = `<line x1="${-o.w / 2}" y1="0" x2="${o.w / 2}" y2="0" stroke="${WINDOW_COLOR}" stroke-width="${o.h}" />` +
+          `<line x1="${-o.w / 2}" y1="${-o.h / 2}" x2="${o.w / 2}" y2="${-o.h / 2}" stroke="#fff" stroke-width="1" />` +
+          `<line x1="${-o.w / 2}" y1="${o.h / 2}" x2="${o.w / 2}" y2="${o.h / 2}" stroke="#fff" stroke-width="1" />`;
       }
-    </g>`
-  )}
-${renderGroup(
-    furn,
-    (f) =>
-      `<g data-kind="furn" class="${f.className || ""}" data-id="${f.id
-      }" data-type="${f.kind}" data-x="${f.x}" data-y="${f.y}" data-w="${f.w
-      }" data-h="${f.h}" data-rot="${f.rot}" transform="translate(${f.x} ${f.y
-      }) rotate(${f.rot})">${FurnitureShapeSVG(f)}</g>`
+      return `<g data-kind="opening" class="${o.className || ""}" data-id="${o.id}" data-type="${o.type}" data-x="${o.x}" data-y="${o.y}" data-w="${o.w}" data-h="${o.h}" data-rot="${o.rot}"${o.swing ? ` data-swing="${o.swing}"` : ""} transform="translate(${o.x} ${o.y}) rotate(${o.rot})">${body}</g>`;
+    }
   )}
 ${renderGroup(
     genericElements,
@@ -2133,6 +3070,8 @@ ${renderGroup(
       `<g data-kind="generic" class="${g.className || ""}" data-id="${g.id
       }" transform="${g.transform}">${g.outerHTML}</g>`
   )}
+      </g>
+    </g>
   </g>
 </svg>`;
 }

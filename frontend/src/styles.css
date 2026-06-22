@@ -3,11 +3,18 @@
   --grid-size: 64px;
   --line: rgba(0,0,0,.18);
   --dot: rgba(0,0,0,.30);
-  --card-bg: rgba(180,180,180,.55);
-  --text: #111827;
-  --muted: #6b7280;
-  --primary: #0c6f73; /* turquesa oscuro */
-  --primary-hover: #095a5d;
+  --card-bg: rgba(255,255,255,.62);
+  --text: #273338;
+  --muted: #5b6b66;
+
+  /* Paleta de marca planIA */
+  --sage:  #9cb080; /* rgb(156,176,128) */
+  --green: #618764; /* rgb(97,135,100)  */
+  --pine:  #2b5748; /* rgb(43,87,72)    */
+  --slate: #273338; /* rgb(39,51,56)    */
+
+  --primary: var(--pine);        /* verde pino oscuro */
+  --primary-hover: var(--slate); /* pizarra oscura    */
   --radius-xl: 28px;
 }
 .login-card .alert { 
@@ -97,6 +104,19 @@ body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, Int
 .field input::placeholder { color: #9ca3af; }
 .field input:focus { border-bottom-color: var(--primary); }
 
+/* Validación inline por campo */
+.field input.input-invalid { border-bottom-color: #ef4444; }
+.field input.input-invalid:focus { border-bottom-color: #ef4444; }
+.field-error {
+  color: #b91c1c;
+  font-size: 12.5px;
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.field-error svg { width: 14px; height: 14px; flex-shrink: 0; }
+
 /* Enlace “¿No tienes cuenta?” */
 .helper {
   margin: 14px 0 18px 0;
@@ -122,7 +142,7 @@ body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, Int
   font-weight: 600;
   cursor: pointer;
   transition: transform .04s ease, background .2s ease, box-shadow .2s ease;
-  box-shadow: 0 6px 18px rgba(12,111,115,.28);
+  box-shadow: 0 6px 18px rgba(43,87,72,.28);
 }
 .btn-primary:hover { background: var(--primary-hover); }
 .btn-primary:active { transform: translateY(1px); }
@@ -130,13 +150,194 @@ body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, Int
 /* Área del botón centrada */
 .actions { display: grid; place-items: center; margin-top: 8px; }
 
-/* Mensaje de error */
+/* Mensajes de Alerta */
 .alert {
   margin: 8px 0 0 0;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: #fee2e2;
-  border: 1px solid #fca5a5;
-  color: #991b1b;
+  padding: 12px 16px;
+  border-radius: 8px;
   font-size: 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
+  font-weight: 500;
 }
+
+.alert.error {
+  background: #fef2f2;
+  border-left: 4px solid #ef4444;
+  color: #b91c1c;
+}
+
+.alert.success {
+  background: #f0fdf4;
+  border-left: 4px solid #22c55e;
+  color: #15803d;
+}
+
+.alert.info {
+  background: #eff6ff;
+  border-left: 4px solid #3b82f6;
+  color: #1d4ed8;
+}
+
+/* Contenedor de contraseña y ojito */
+.password-wrapper {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.password-wrapper input {
+  width: 100%;
+  padding-right: 40px; /* espacio para el icono */
+}
+
+.eye-btn {
+  position: absolute;
+  right: 8px;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  border-radius: 50%;
+  transition: color 0.2s, background 0.2s;
+}
+
+.eye-btn:hover {
+  color: var(--primary);
+  background: rgba(0,0,0,0.05);
+}
+
+.eye-btn svg {
+  width: 20px;
+  height: 20px;
+}
+
+/* Medidor de fuerza de contraseña */
+.strength-container {
+  margin-top: -4px;
+  margin-bottom: 12px;
+}
+
+.strength-bars {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 6px;
+  height: 6px;
+}
+
+.strength-bar {
+  flex: 1;
+  border-radius: 3px;
+  background-color: #e5e7eb;
+  transition: background-color 0.3s ease;
+}
+
+.strength-bar.active-1 { background-color: #ef4444; }
+.strength-bar.active-2 { background-color: #f59e0b; }
+.strength-bar.active-3 { background-color: var(--sage); }
+.strength-bar.active-4 { background-color: var(--green); }
+
+.strength-text {
+  font-size: 12px;
+  color: var(--muted);
+  text-align: right;
+  font-weight: 500;
+}
+
+/* Lista de requisitos de contraseña */
+.password-reqs {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0 12px 0;
+  font-size: 12px;
+  color: var(--muted);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+
+.password-reqs li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.req-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.req-met {
+  color: var(--green);
+}
+
+.req-unmet {
+  color: #9ca3af;
+}
+
+.pwd-link {
+  font-size: 13px;
+  color: var(--primary);
+  text-decoration: none;
+  font-weight: 500;
+  float: right;
+  margin-top: -6px;
+  margin-bottom: 8px;
+}
+
+.pwd-link:hover {
+  text-decoration: underline;
+}
+
+/* ===== Página de error / 404 ===== */
+.error-card {
+  text-align: center;
+  max-width: 480px;
+}
+.error-code {
+  font-weight: 800;
+  font-size: clamp(56px, 14vw, 96px);
+  line-height: 1;
+  letter-spacing: -2px;
+  background: linear-gradient(135deg, var(--green), var(--pine));
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  margin-top: 6px;
+}
+.error-title {
+  font-size: clamp(22px, 5vw, 30px);
+  margin: 6px 0 10px 0;
+  color: var(--slate);
+}
+.error-text {
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.5;
+  margin: 0 auto 22px auto;
+  max-width: 38ch;
+}
+.error-actions {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.btn-ghost {
+  display: inline-block;
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--primary);
+  border: 1.6px solid var(--primary);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background .2s ease, color .2s ease;
+}
+.btn-ghost:hover { background: var(--sage); color: var(--slate); border-color: var(--sage); }

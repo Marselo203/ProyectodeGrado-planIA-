@@ -18,5 +18,5 @@ export default function UserCard({ user, onLogout, loading }) {
 
 const styles = {
   card: { border: "1px solid #e5e7eb", borderRadius: 12, padding: 16, width: 320 },
-  button: { padding: "10px 12px", borderRadius: 8, border: "none", cursor: "pointer" }
+  button: { padding: "10px 12px", borderRadius: 8, border: "none", cursor: "pointer", background: "#2b5748", color: "#fff", fontWeight: 600 }
 }

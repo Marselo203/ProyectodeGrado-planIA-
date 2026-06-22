@@ -1,13 +1,17 @@
 //frontend/src/api/auth.js
 import { getCookie } from "./cookies"
 
-// SIEMPRE credenciales incluidas para que viajen las cookies
-const baseFetch = (url, opts = {}) =>
-  fetch(url, {
+// SIEMPRE credenciales incluidas para que viajen las cookies.
+// Importante: extraemos headers ANTES del spread para que el Content-Type
+// por defecto (application/json) no se pierda cuando el llamador no lo define.
+const baseFetch = (url, opts = {}) => {
+  const { headers, ...rest } = opts
+  return fetch(url, {
     credentials: "include",
-    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
-    ...opts
+    headers: { "Content-Type": "application/json", ...(headers || {}) },
+    ...rest
   })
+}
 
 export async function getCsrf() {
   // fija cookie csrftoken
@@ -96,6 +100,42 @@ export async function changePassword(oldPassword, newPassword) {
     method: "POST",
     headers: { "X-CSRFToken": csrf },
     body: JSON.stringify({ old_password: oldPassword, new_password: newPassword })
+  })
+
+  const data = await safeJson(res)
+  if (!res.ok) throw new Error(data?.detail || `Error ${res.status}`)
+  return data
+}
+
+export async function requestPasswordReset(email) {
+  const csrftoken = getCookie("csrftoken")
+  if (!csrftoken) throw new Error("No se encontró csrftoken. Llama primero a getCsrf().")
+
+  const res = await baseFetch("/api/password-reset/", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-CSRFToken": csrftoken,
+    },
+    body: JSON.stringify({ email }),
+  })
+
+  const data = await safeJson(res)
+  if (!res.ok) throw new Error(data?.detail || `Error ${res.status}`)
+  return data
+}
+
+export async function confirmPasswordReset(uid, token, new_password) {
+  const csrftoken = getCookie("csrftoken")
+  if (!csrftoken) throw new Error("No se encontró csrftoken. Llama primero a getCsrf().")
+
+  const res = await baseFetch("/api/password-reset/confirm/", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-CSRFToken": csrftoken,
+    },
+    body: JSON.stringify({ uid, token, new_password }),
   })
 
   const data = await safeJson(res)
