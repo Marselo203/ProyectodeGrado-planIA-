@@ -42,7 +42,22 @@
       "Bash(ls -la '\\\\\\\\wsl.localhost\\\\ubuntu\\\\home\\\\marselo\\\\plania\\\\ProyectodeGrado-planIA-\\\\backend\\\\plans\\\\plania_ml\\\\plania_analisis_ml')",
       "Bash(cd '\\\\\\\\wsl.localhost\\\\ubuntu\\\\home\\\\marselo\\\\plania\\\\ProyectodeGrado-planIA-\\\\backend')",
       "Bash(python -m py_compile plans/services/generate_floorplan.py)",
-      "Bash(python -m py_compile plans/views_generation.py)"
+      "Bash(python -m py_compile plans/views_generation.py)",
+      "Bash(ls -la \"//wsl.localhost/ubuntu/home/marselo/plania/ProyectodeGrado-planIA-/backend/plans/ml/\" 2>/dev/null || echo \"Directory does not exist\")",
+      "Bash(find /home/marselo/plania/ProyectodeGrado-planIA-/db -maxdepth 1 -type f -o -type d 2>/dev/null; echo \"---\"; find /home/marselo/plania/ProyectodeGrado-planIA-/RV -maxdepth 1 -type f -o -type d 2>/dev/null)",
+      "Bash(ls -la \"//wsl.localhost/ubuntu/home/marselo/plania/ProyectodeGrado-planIA-/\")",
+      "Bash(ls -la \"//wsl.localhost/ubuntu/home/marselo/plania/ProyectodeGrado-planIA-/backend/\")",
+      "Bash(ls -la \"//wsl.localhost/ubuntu/home/marselo/plania/ProyectodeGrado-planIA-/frontend/\")",
+      "Bash(ls -la \"//wsl.localhost/ubuntu/home/marselo/plania/ProyectodeGrado-planIA-/db/\")",
+      "Bash(ls -la \"//wsl.localhost/ubuntu/home/marselo/plania/ProyectodeGrado-planIA-/pgadmin/\")",
+      "Bash(ls -la \"//wsl.localhost/ubuntu/home/marselo/plania/ProyectodeGrado-planIA-/frontend/src/\")",
+      "Bash(ls -laR \"//wsl.localhost/ubuntu/home/marselo/plania/ProyectodeGrado-planIA-/backend/app/\")",
+      "Bash(ls -laR \"//wsl.localhost/ubuntu/home/marselo/plania/ProyectodeGrado-planIA-/backend/plans/\")",
+      "Bash(ls -laR \"//wsl.localhost/ubuntu/home/marselo/plania/ProyectodeGrado-planIA-/backend/core/\")",
+      "Bash(ls -la \"//wsl.localhost/ubuntu/home/marselo/plania/ProyectodeGrado-planIA-/backend/media/\")",
+      "Bash(ls -la \"//wsl.localhost/ubuntu/home/marselo/plania/ProyectodeGrado-planIA-/frontend/public/\")",
+      "Bash(ls -la \"//wsl.localhost/ubuntu/home/marselo/plania/ProyectodeGrado-planIA-/backend/checkpoints/\")",
+      "Bash(ls -la \"//wsl.localhost/ubuntu/home/marselo/plania/ProyectodeGrado-planIA-/backend/test/\")"
     ]
   }
 }
